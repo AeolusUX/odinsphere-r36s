@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<gameList>
+  <game>
+    <path>./Odin Sphere Leifthrasir.sh</path>
+    <name>Odin Sphere Leifthrasir</name>
+    <desc>Run the US PS Vita version of Vanillaware's Odin Sphere Leifthrasir on ARM Linux using OSRT.</desc>
+    <developer>Vanillaware</developer>
+    <publisher>Atlus</publisher>
+    <genre>Action RPG</genre>
+    <image>./odinsphere/screenshot.png</image>
+  </game>
+</gameList>

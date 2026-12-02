@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Stage OSRT for PortMaster-New's checker and archive builder."""
+
+import argparse
+import shutil
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+PORT = ROOT / "packaging" / "odinsphere"
+DCRT = ROOT / "reference-dcrt"
+LICENSES = {
+    "LICENSE.osrt.txt": ROOT / "LICENSE",
+    "LICENSE.dcrt.txt": DCRT / "LICENSE",
+    "LICENSE.vita3k.txt": DCRT / "licenses/Vita3K-GPL-2.txt",
+    "LICENSE.vita-headers.txt": DCRT / "licenses/vita-headers-MIT.txt",
+    "LICENSE.libatrac9.txt": DCRT / "licenses/LibAtrac9-MIT.txt",
+    "LICENSE.glslang.txt": DCRT / "third_party/glslang/LICENSE.txt",
+    "LICENSE.spirv-cross.txt": DCRT / "third_party/SPIRV-Cross/LICENSE",
+    "LICENSE.fmt.txt": DCRT / "third_party/fmt/LICENSE",
+}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("portmaster_new", type=Path, help="PortMaster-New checkout")
+    parser.add_argument("runtime", type=Path, help="ARMv7 OSRT build with OSRT_STATIC_CXX_RUNTIME=OFF")
+    parser.add_argument("screenshot", type=Path, help="640x480 PNG gameplay capture")
+    args = parser.parse_args()
+
+    root = args.portmaster_new.resolve()
+    if not (root / "tools/build_release.py").is_file():
+        parser.error("PortMaster-New checkout has no tools/build_release.py")
+    dest = root / "ports/odinsphere"
+    if dest.exists():
+        parser.error(f"choose a checkout without an existing port at {dest}")
+
+    with args.runtime.open("rb") as file:
+        elf = file.read(52)
+    if (len(elf) != 52 or elf[:6] != b"\x7fELF\x01\x01" or
+            int.from_bytes(elf[18:20], "little") != 40 or
+            not int.from_bytes(elf[36:40], "little") & 0x400):
+        parser.error("runtime must be a little-endian ARM hard-float ELF")
+    with args.screenshot.open("rb") as file:
+        png = file.read(24)
+    if (png[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR" or
+            int.from_bytes(png[16:20], "big") != 640 or
+            int.from_bytes(png[20:24], "big") != 480):
+        parser.error("screenshot must be a 640x480 PNG")
+    for source in LICENSES.values():
+        if not source.is_file():
+            parser.error(f"license file missing: {source}")
+
+    payload = dest / "odinsphere"
+    (payload / "gamedata").mkdir(parents=True)
+    (payload / "licenses").mkdir()
+    for name in ("Odin Sphere Leifthrasir.sh", "port.json", "gameinfo.xml", "README.md"):
+        data = (PORT / name).read_bytes().replace(b"\r\n", b"\n")
+        (dest / name).write_bytes(data)
+    shutil.copyfile(PORT / "odinsphere/gamedata/README.txt", payload / "gamedata/README.txt")
+    shutil.copyfile(args.runtime, payload / "osrt-audit")
+    shutil.copyfile(args.screenshot, dest / "screenshot.png")
+    for name, source in LICENSES.items():
+        shutil.copyfile(source, payload / "licenses" / name)
+    print(dest)
+
+
+if __name__ == "__main__":
+    main()

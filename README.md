@@ -15,17 +15,17 @@ the runtime source and build instructions.
 > **Performance work is ongoing.** The R36S on dArkOS is the main
 > optimization target. The launch below uses session-only saves.
 
-## Installing from source
+## Installing with PortMaster
 
 ### What you need
 
 - An **ARM Linux handheld** with an ARM hard-float userland and
   firmware-provided EGL/GLES libraries. The setup below uses an
-  R36S running dArkOS.
+  R36S running dArkOS with PortMaster installed.
 - Your own **decrypted US copy** of *Odin Sphere Leifthrasir*
   (**PCSE00899**, v01.00).
-- A computer with **Git and Docker** to build the runtime, and SSH or
-  another way to copy files to the handheld.
+- The `odinsphere.zip` package. To build one, see the
+  [PortMaster packaging guide](packaging/README.md).
 
 ### Preparing your game files
 
@@ -36,49 +36,29 @@ Vita `app0:` mount. Set `OSRT_APP0` if you keep the game data elsewhere.
 
 ### Steps
 
-1. **Build the runtime** using the commands under [Build](#build).
-2. **Stage the game** on the R36S. The examples use `/roms/osrt-test`.
-   Put the files from inside the US game folder directly in that
-   directory.
+1. **Install `odinsphere.zip`.** Put it in your PortMaster `autoinstall`
+   folder, then open PortMaster from the handheld's frontend.
+2. **Copy the game files.** Put the contents of your US game folder
+   directly inside `ports/odinsphere/gamedata/` on the card that holds
+   your ports.
 
    ~~~text
-   /roms/osrt-test/
-     eboot.bin
-     Odin2_BT_US.CPK
-     Odin2_OR_US.CPK
-     Odin2_RE_US.CPK
-     sce_module/
-       libc.suprx
-       libface.suprx
-       libfios2.suprx
-       libsmart.suprx
-       libult.suprx
-     sce_sys/
-     ...other files from your game copy
+   ports/
+     Odin Sphere Leifthrasir.sh
+     odinsphere/
+       osrt-audit
+       gamedata/
+         eboot.bin
+         Odin2_BT_US.CPK
+         Odin2_OR_US.CPK
+         Odin2_RE_US.CPK
+         sce_module/
+         sce_sys/
+         ...other files from your game copy
    ~~~
 
-3. **Copy the runtime** into the same staging directory. Replace
-   `R36S_HOST` with your device address.
-
-   ~~~sh
-   scp build-armhf/dcrt/osrt-audit ark@R36S_HOST:/roms/osrt-test/osrt-audit
-   ~~~
-
-4. **Launch from the dArkOS display environment.** For an isolated SSH
-   test, suspend EmulationStation first so SDL can open the display,
-   and restore it after the runtime exits.
-
-   ~~~sh
-   cd /roms/osrt-test
-   chmod +x osrt-audit
-   ulimit -c 0
-   env SDL_VIDEO_EGL_DRIVER=libEGL.so AUDIODEV=plughw:0,0 \
-     OSRT_SESSION_SAVE=1 DCRT_BATCH=1 DCRT_RES_SCALE=0.55 \
-     DCRT_SHADER_CACHE="$PWD/osrt-shadercache" \
-     ./osrt-audit --boot-trace eboot.bin \
-     sce_module/libc.suprx sce_module/libface.suprx sce_module/libfios2.suprx \
-     sce_module/libsmart.suprx sce_module/libult.suprx > performance.log 2>&1
-   ~~~
+3. **Launch Odin Sphere Leifthrasir** from Ports. Refresh the games list
+   if the new entry is missing.
 
 ### Playing
 
@@ -91,7 +71,7 @@ Vita `app0:` mount. Set `OSRT_APP0` if you keep the game data elsewhere.
 
 ### If something goes wrong
 
-- **Black screen.** Check `performance.log` for the SDL driver, Mali
+- **Black screen.** Check `ports/odinsphere/log.txt` for the SDL driver, Mali
   GLES context, and any shader compilation or linking errors. On the
   R36S, SDL needs access to the firmware's display and ARM Mali libraries.
 - **No audio.** Set `DCRT_AUDIO_STATS=1` and inspect the SDL device and
@@ -114,7 +94,7 @@ tested, and R36S performance tuning is ongoing.
 - [x] Sound: dcrt's NGS mixer with LibAtrac9 and SDL output.
 - [x] Input: controller navigation through the title, opening room,
       and Valkyrie entry.
-- [ ] Persistent saves and a Ports-menu package.
+- [ ] Persistent saves and wider PortMaster compatibility testing.
 - [ ] Sustained 30 FPS in heavy Valkyrie scenes on the R36S.
 
 ### About the frame rate
@@ -157,12 +137,12 @@ dArkOS display environment and inspect `first-frame.log` for the first
 draws and display submissions.
 
 ~~~sh
-cd /roms/osrt-test
+cd /path/to/ports/odinsphere/gamedata
 timeout -k 3 60 env SDL_VIDEO_EGL_DRIVER=libEGL.so \
   OSRT_RENDERER=dcrt DCRT_BATCH=0 DCRT_SHADER_CACHE=0 \
   DCRT_RING=unsync DCRT_RES_SCALE=1 \
   DCRT_TRACE_GXM=1 DCRT_TRACE_DRAWS=30 OSRT_GXM_TRACE=1 \
-  DCRT_EGL_CHECK=1 ./osrt-audit --boot-trace eboot.bin \
+  DCRT_EGL_CHECK=1 ../osrt-audit --boot-trace eboot.bin \
   sce_module/libc.suprx sce_module/libface.suprx sce_module/libfios2.suprx \
   sce_module/libsmart.suprx sce_module/libult.suprx > first-frame.log 2>&1
 ~~~
@@ -181,7 +161,7 @@ timeout -k 3 60 env SDL_VIDEO_EGL_DRIVER=libEGL.so \
 
 1. Continue optimizing the R36S renderer and frame pacing toward
    sustained 30 FPS in heavy Valkyrie scenes.
-2. Validate persistent saves and finish a Ports-menu package.
+2. Validate persistent saves and expand package testing.
 3. Extend gameplay and device coverage.
 
 ## Related tools

@@ -7,6 +7,7 @@ else()
     set(OSRT_DCRT_GXM_DEFAULT OFF)
 endif()
 option(OSRT_DCRT_GXM "Build with the dcrt GLES renderer and GXP translator" ${OSRT_DCRT_GXM_DEFAULT})
+option(OSRT_STATIC_CXX_RUNTIME "Statically link the GNU C++ runtime in ARM diagnostic builds" ON)
 
 find_library(OSRT_ZLIB_LIBRARY NAMES z libz.so.1
     PATHS "/usr/lib/${CMAKE_LIBRARY_ARCHITECTURE}"
@@ -30,7 +31,7 @@ endif()
 
 add_executable(osrt-audit tools/osrt-audit.c)
 target_link_libraries(osrt-audit PRIVATE osrt_elf)
-if(OSRT_DCRT_GXM AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm|armv7.*|armhf)$"
+if(OSRT_STATIC_CXX_RUNTIME AND OSRT_DCRT_GXM AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm|armv7.*|armhf)$"
    AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_link_options(osrt-audit PRIVATE -static-libstdc++ -static-libgcc)
 endif()
