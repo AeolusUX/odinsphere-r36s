@@ -187,6 +187,10 @@ timeout -k 3 60 env SDL_VIDEO_EGL_DRIVER=libEGL.so \
 - [Vita3K](https://github.com/Vita3K/Vita3K)
 - [Vita toolchain SCE ELF specification](https://raw.githubusercontent.com/vitasdk/vita-toolchain/master/doc/specifications.pdf)
 
+## AI assistance
+
+This port was developed with the help of Codex, OpenAI's coding agent.
+
 ## License
 
 GPL-3.0-or-later. See [LICENSE](LICENSE). The dcrt snapshot and its
