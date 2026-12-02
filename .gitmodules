@@ -1,0 +1,9 @@
+[submodule "glslang"]
+	path = reference-dcrt/third_party/glslang
+	url = https://github.com/KhronosGroup/glslang.git
+[submodule "SPIRV-Cross"]
+	path = reference-dcrt/third_party/SPIRV-Cross
+	url = https://github.com/KhronosGroup/SPIRV-Cross.git
+[submodule "fmt"]
+	path = reference-dcrt/third_party/fmt
+	url = https://github.com/fmtlib/fmt.git

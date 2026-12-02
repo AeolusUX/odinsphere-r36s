@@ -1,0 +1,28 @@
+/build-host/
+/build-armhf/
+
+# Game data and generated files
+*.bin
+*.self
+*.suprx
+*.elf
+*.cpk
+*.CPK
+*.pkg
+*.vpk
+*.rif
+*.gxp
+*.etc2
+*.rgba
+*.ppm
+*.log
+sce_module/
+sce_sys/
+sce_pfs/
+gamedata/
+shadercache/
+texturecache/
+
+# Private project notes
+/AGENTS.md
+/PORTING_PLAN.md
