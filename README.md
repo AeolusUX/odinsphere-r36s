@@ -192,7 +192,7 @@ timeout -k 3 60 env SDL_VIDEO_EGL_DRIVER=libEGL.so \
 
 ## AI assistance
 
-This port was developed with the help of Codex, OpenAI's coding agent.
+This port was developed with the help of Codex, OpenAI's coding agent. I review the changes and test them on my own hardware. Bug reports are welcome, as for any other project.
 
 ## License
 
