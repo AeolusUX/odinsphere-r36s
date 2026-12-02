@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/logo.png" alt="OCRT Runtime logo" width="600">
+</p>
+
 # OSRT: Odin Sphere Runtime
 
 An exploratory standalone runtime for the US PS Vita retail release of *Odin Sphere Leifthrasir* (`PCSE00899`) on an R36S running dArkOS. OSRT combines its multi-module Vita loader with the owner's dcrt shader translator and GLES renderer.
