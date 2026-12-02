@@ -5,23 +5,23 @@
 # OSRT: Odin Sphere Leifthrasir Vita runtime for Linux handhelds
 
 A native runtime that loads the US PS Vita version of *Odin Sphere
-Leifthrasir* (PCSE00899 v01.00) on the R36S running dArkOS. The game
+Leifthrasir* (PCSE00899 v01.00) on ARM Linux handhelds. The game
 runs as ARMv7 code. OSRT maps its relocatable modules and adapts Vita
 system calls to the dcrt GLES renderer, SDL2, and native Linux services.
 
 **Bring your own decrypted copy of the game.** This repository contains
 the runtime source and build instructions.
 
-> **Early source prototype.** Build the runtime and launch it from a
-> dArkOS environment with access to the display and controller. The
-> documented launch uses session-only saves.
+> **Performance work is ongoing.** The R36S on dArkOS is the main
+> optimization target. The launch below uses session-only saves.
 
-## Installing the prototype
+## Installing from source
 
 ### What you need
 
-- An **R36S running dArkOS** with the ARM hard-float userland and
-  firmware-provided Mali EGL/GLES libraries.
+- An **ARM Linux handheld** with an ARM hard-float userland and
+  firmware-provided EGL/GLES libraries. The setup below uses an
+  R36S running dArkOS.
 - Your own **decrypted US copy** of *Odin Sphere Leifthrasir*
   (**PCSE00899**, v01.00).
 - A computer with **Git and Docker** to build the runtime, and SSH or
@@ -101,9 +101,11 @@ Vita `app0:` mount. Set `OSRT_APP0` if you keep the game data elsewhere.
 
 ## Status
 
-The US prototype reaches the title intro, opening room, and Valkyrie
-prologue on R36S dArkOS with controller input and audio. The AIS has
-also run the same ARM build as a comparison device.
+The US release is playable through the opening and into **Valkyrie
+Prelude Act 2** on the AIS (RK3562, Mali-G52), with controller input
+and audio. On the R36S, the title intro, opening room, and Valkyrie
+prologue run with input and audio. Full-game coverage is still being
+tested, and R36S performance tuning is ongoing.
 
 - [x] Loader: maps `eboot.bin` and the five supplied modules, applies
       Vita relocations, and binds cross-module imports.
@@ -177,7 +179,8 @@ timeout -k 3 60 env SDL_VIDEO_EGL_DRIVER=libEGL.so \
 
 ## Roadmap
 
-1. Improve renderer and frame pacing in the heavy Valkyrie scenes.
+1. Continue optimizing the R36S renderer and frame pacing toward
+   sustained 30 FPS in heavy Valkyrie scenes.
 2. Validate persistent saves and finish a Ports-menu package.
 3. Extend gameplay and device coverage.
 
