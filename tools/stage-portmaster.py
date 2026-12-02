@@ -61,6 +61,7 @@ def main():
     shutil.copyfile(PORT / "odinsphere/gamedata/README.txt", payload / "gamedata/README.txt")
     shutil.copyfile(args.runtime, payload / "osrt-audit")
     shutil.copyfile(args.screenshot, dest / "screenshot.png")
+    shutil.copyfile(PORT / "cover.png", dest / "cover.png")
     for name, source in LICENSES.items():
         shutil.copyfile(source, payload / "licenses" / name)
     print(dest)
