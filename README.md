@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/logo.png" alt="OCRT Runtime logo" width="600">
+  <img src="docs/logo.png" alt="OSRT for Linux handhelds" width="600">
 </p>
 
 # OSRT: Odin Sphere Leifthrasir Vita runtime for Linux handhelds
