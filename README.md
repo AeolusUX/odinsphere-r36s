@@ -17,6 +17,12 @@ the runtime source and build instructions.
 
 ## Installing with PortMaster
 
+> **Unofficial PortMaster-compatible port.** OSRT is an independent project
+> distributed through [GitHub Releases](https://github.com/AeolusUX/odinsphere-r36s/releases).
+> It uses PortMaster’s launcher conventions (`control.txt`) and controller mappings
+> so you can start it from the Ports menu. Report OSRT bugs on the
+> [OSRT issue tracker](https://github.com/AeolusUX/odinsphere-r36s/issues).
+
 ### What you need
 
 - An **ARM Linux handheld** with an ARM hard-float userland and
