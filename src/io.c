@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/file.h>
 #include <sys/sendfile.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -36,6 +37,11 @@ static IoFile handles[128];
 static pthread_mutex_t io_lock = PTHREAD_MUTEX_INITIALIZER;
 static int app_root = -1, next_handle = 0x30000;
 static int startup_save_fd = -1;
+static int save_root = -1;
+static const char save_name[] = "OS2SAVEFILE00.DAT";
+static const char save_temp[] = ".osrt-pending-save";
+/* PCSE00899 writes its save as 1 MiB followed by a 105 KiB tail. */
+enum { SAVE_FIRST_CHUNK = 1048576, SAVE_COMPLETE = 1156096, SAVE_LIMIT = 8 * 1024 * 1024 };
 static int trace_io;
 static atomic_uint traced_reads;
 
@@ -75,10 +81,27 @@ int osrt_io_mount_app(const char *executable_path)
     free(directory);
     if (fd < 0)
         return -1;
+    const char *save_dir = getenv("OSRT_SAVE_DIR");
+    int saves = -1;
+    if (save_dir && *save_dir) {
+        if ((mkdir(save_dir, 0755) && errno != EEXIST) ||
+            (saves = open(save_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0 ||
+            flock(saves, LOCK_EX | LOCK_NB)) {
+            fprintf(stderr, "OSRT save directory %s: %s\n", save_dir, strerror(errno));
+            if (saves >= 0)
+                close(saves);
+            close(fd);
+            return -1;
+        }
+        fprintf(stderr, "OSRT save directory: %s\n", save_dir);
+    }
     pthread_mutex_lock(&io_lock);
     if (app_root >= 0)
         close(app_root);
     app_root = fd;
+    if (save_root >= 0)
+        close(save_root);
+    save_root = saves;
     trace_io = getenv("OSRT_IO_TRACE") != NULL;
     pthread_mutex_unlock(&io_lock);
     return 0;
@@ -93,6 +116,9 @@ void osrt_io_reset(void)
     if (startup_save_fd >= 0)
         close(startup_save_fd);
     startup_save_fd = -1;
+    if (save_root >= 0)
+        close(save_root);
+    save_root = -1;
     for (size_t i = 0; i < sizeof(handles) / sizeof(handles[0]); ++i) {
         if (handles[i].id)
             close(handles[i].fd);
@@ -110,36 +136,107 @@ static int is_startup_save(const char *path)
         path += 10;
     while (*path == '/')
         ++path;
-    return !strcmp(path, "OS2SAVEFILE00.DAT");
+    return !strcmp(path, save_name);
+}
+
+static int open_disk_save(void)
+{
+    if (save_root >= 0)
+        return openat(save_root, save_name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    errno = ENOENT;
+    return -1;
+}
+
+static int copy_save_bytes(int output, int input, off_t length)
+{
+    for (off_t position = 0; position < length;) {
+        ssize_t count = sendfile(output, input, &position, length - position);
+        if (count < 0 && errno == EINTR)
+            continue;
+        if (count <= 0)
+            return count < 0 ? errno : EIO;
+    }
+    return 0;
+}
+
+/* Adapted from dcrt savemgr's same-directory, synced atomic replacement. */
+static int publish_save(int source, off_t length)
+{
+    if (unlinkat(save_root, save_temp, 0) && errno != ENOENT)
+        return errno;
+    int fd = openat(save_root, save_temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0)
+        return errno;
+    int error = copy_save_bytes(fd, source, length);
+    if (!error && fsync(fd))
+        error = errno;
+    if (close(fd) && !error)
+        error = errno;
+    if (!error && renameat(save_root, save_temp, save_root, save_name))
+        error = errno;
+    if (error)
+        unlinkat(save_root, save_temp, 0);
+    else if (fsync(save_root))
+        fprintf(stderr, "OSRT save directory sync: %s\n", strerror(errno));
+    return error;
+}
+
+int osrt_io_save_info(uint32_t *size_kb, uint16_t date[6])
+{
+    pthread_mutex_lock(&io_lock);
+    int fd = open_disk_save();
+    pthread_mutex_unlock(&io_lock);
+    if (fd < 0)
+        return 0;
+    struct stat info;
+    int found = !fstat(fd, &info) && S_ISREG(info.st_mode) &&
+                info.st_size >= SAVE_COMPLETE && info.st_size <= SAVE_LIMIT;
+    close(fd);
+    if (!found)
+        return 0;
+    *size_kb = (uint32_t)((info.st_size + 1023) / 1024);
+    struct tm time;
+    if (localtime_r(&info.st_mtime, &time)) {
+        const uint16_t values[] = {time.tm_year + 1900, time.tm_mon + 1,
+                                   time.tm_mday, time.tm_hour, time.tm_min, time.tm_sec};
+        memcpy(date, values, sizeof(values));
+    }
+    return 1;
 }
 
 int osrt_io_save_startup_file(const char *path, const void *data, uint32_t size,
                               int64_t offset, int truncate)
 {
-    const int64_t limit = 8 * 1024 * 1024;
-    if (!is_startup_save(path) || (!data && size) || offset < 0 || offset > limit - size)
+    if (!is_startup_save(path) || (!data && size) || offset < 0 || offset > (int64_t)SAVE_LIMIT - size)
         return vita_error(EINVAL);
     int fd = memfd_create("osrt-startup-save", MFD_CLOEXEC);
     if (fd < 0)
         return vita_error(errno);
     int error = 0;
     pthread_mutex_lock(&io_lock);
-    if (startup_save_fd >= 0 && (!truncate || offset)) {
-        struct stat info;
-        if (fstat(startup_save_fd, &info) < 0) {
+    int disk = -1;
+    int source = startup_save_fd;
+    if (source < 0 && (!truncate || offset)) {
+        source = disk = open_disk_save();
+        if (source < 0 && errno != ENOENT) {
             error = errno;
             goto done;
         }
-        off_t end = truncate && offset < info.st_size ? offset : info.st_size;
-        for (off_t position = 0; position < end;) {
-            ssize_t count = sendfile(fd, startup_save_fd, &position, end - position);
-            if (count < 0 && errno == EINTR)
-                continue;
-            if (count <= 0) {
-                error = count < 0 ? errno : EIO;
-                goto done;
-            }
+    }
+    if (source >= 0 && (!truncate || offset)) {
+        struct stat info;
+        if (fstat(source, &info) < 0) {
+            error = errno;
+            goto done;
         }
+        if (!S_ISREG(info.st_mode) || info.st_size > SAVE_LIMIT) {
+            error = EINVAL;
+            goto done;
+        }
+        off_t end = truncate && offset < info.st_size ? offset : info.st_size;
+        error = copy_save_bytes(fd, source, end);
+        if (error)
+            goto done;
     }
     for (uint32_t written = 0; written < size;) {
         ssize_t count = pwrite(fd, (const char *)data + written, size - written, offset + written);
@@ -155,10 +252,29 @@ int osrt_io_save_startup_file(const char *path, const void *data, uint32_t size,
         error = errno;
         goto done;
     }
+    struct stat updated;
+    if (fstat(fd, &updated)) {
+        error = errno;
+        goto done;
+    }
+    if (save_root >= 0 && updated.st_size >= SAVE_COMPLETE &&
+        !(offset == 0 && size == SAVE_FIRST_CHUNK)) {
+        error = publish_save(fd, updated.st_size);
+        if (error)
+            goto done;
+        if (startup_save_fd >= 0)
+            close(startup_save_fd);
+        startup_save_fd = -1;
+        close(fd);
+        fprintf(stderr, "OSRT saved %lld bytes to disk\n", (long long)updated.st_size);
+        goto done;
+    }
     if (startup_save_fd >= 0)
         close(startup_save_fd);
     startup_save_fd = fd;
 done:
+    if (disk >= 0)
+        close(disk);
     pthread_mutex_unlock(&io_lock);
     if (error)
         close(fd);
@@ -175,7 +291,7 @@ static int open_guest_file(const char *path)
             snprintf(host_path, sizeof(host_path), "/proc/self/fd/%d", startup_save_fd);
             fd = open(host_path, O_RDONLY | O_CLOEXEC);
         } else {
-            errno = ENOENT;
+            fd = open_disk_save();
         }
         int error = errno;
         pthread_mutex_unlock(&io_lock);

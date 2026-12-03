@@ -32,7 +32,7 @@ done
 
 $ESUDO chmod +x "$GAMEDIR/osrt-audit"
 export SDL_GAMECONTROLLERCONFIG="$sdl_controllerconfig"
-export OSRT_SESSION_SAVE=1
+export OSRT_SAVE_DIR="${OSRT_SAVE_DIR:-$GAMEDIR/save}"
 export DCRT_RES_SCALE=0.55
 export DCRT_SHADER_CACHE="$GAMEDIR/shadercache"
 

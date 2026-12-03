@@ -2,7 +2,7 @@
 
 Copy the contents of your own decrypted US PS Vita game folder
 (`PCSE00899`, v01.00) into `ports/odinsphere/gamedata/`. Launch **Odin
-Sphere Leifthrasir** from Ports. This build uses session-only saves.
+Sphere Leifthrasir** from Ports. Saves are stored in `ports/odinsphere/save/`.
 R36S performance tuning is ongoing.
 
 After the first clean exit, the port may spend up to two minutes building

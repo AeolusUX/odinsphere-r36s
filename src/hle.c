@@ -96,7 +96,16 @@ static int32_t apputil_save_slot_get_param(unsigned slot, void *params, void *mo
         return APPUTIL_NOT_INITIALIZED;
     if (!params)
         return APPUTIL_PARAMETER;
-    /* The boot runtime has no mounted user-save store. */
+    /* As in dcrt, fill the Vita's system-owned slot status, size and date. */
+    uint32_t size_kb;
+    uint16_t date[6] = {0};
+    if (osrt_io_save_info(&size_kb, date)) {
+        memset(params, 0, 0x34c);
+        memcpy((uint8_t *)params + 0x308, &size_kb, sizeof(size_kb));
+        memcpy((uint8_t *)params + 0x30c, date, sizeof(date));
+        fprintf(stderr, "AppUtil save slot %u: found on disk\n", slot);
+        return 0;
+    }
     return (int32_t)0x80100641u;
 }
 
@@ -110,7 +119,7 @@ static int32_t apputil_save_data(const void *slot, const void *files, unsigned c
         return APPUTIL_PARAMETER;
     if (required_kb)
         *required_kb = 0;
-    if (getenv("OSRT_SESSION_SAVE") && count == 1) {
+    if ((getenv("OSRT_SAVE_DIR") || getenv("OSRT_SESSION_SAVE")) && count == 1) {
         const uint8_t *file = files;
         uint32_t path, data, size, mode;
         int64_t offset;
@@ -124,8 +133,8 @@ static int32_t apputil_save_data(const void *slot, const void *files, unsigned c
             int32_t result = osrt_io_save_startup_file((const char *)(uintptr_t)path,
                                                        (const void *)(uintptr_t)data, size, offset,
                                                        mode == 1);
-            fprintf(stderr, "AppUtil session save: %u bytes at %lld, result=%#x\n",
-                    size, (long long)offset, (unsigned)result);
+            fprintf(stderr, "AppUtil save: %u bytes at %lld, mode %u, result=%#x\n",
+                    size, (long long)offset, mode, (unsigned)result);
             return result;
         }
         fprintf(stderr, "AppUtil session save: unsupported mode %u, offset %lld\n",

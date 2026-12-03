@@ -19,6 +19,7 @@ int osrt_thread_resolve(uint32_t library_nid, uint32_t nid, uintptr_t *address);
 int osrt_thread_has_workers(void);
 int osrt_thread_id(void);
 int osrt_io_mount_app(const char *executable_path);
+int osrt_io_save_info(uint32_t *size_kb, uint16_t date[6]);
 int osrt_io_save_startup_file(const char *path, const void *data, uint32_t size,
                               int64_t offset, int truncate);
 void osrt_io_reset(void);

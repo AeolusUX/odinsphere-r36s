@@ -13,7 +13,7 @@ system calls to the dcrt GLES renderer, SDL2, and native Linux services.
 the runtime source and build instructions.
 
 > **Performance work is ongoing.** The R36S on dArkOS is the main
-> optimization target. The launch below uses session-only saves.
+> optimization target.
 
 ## Installing with PortMaster
 
@@ -64,8 +64,9 @@ Vita `app0:` mount. Set `OSRT_APP0` if you keep the game data elsewhere.
 
 - If the startup notice says **“There is no save data,”** press the
   right face button to continue.
-- **Quit with Select + Start.** Progress from this session-only launch
-  is discarded at exit.
+- **Quit with Select + Start.** Builds with persistent saves store game
+  progress in `ports/odinsphere/save/`. The published `v0.1.0-pre` still
+  uses session-only saves.
 - The shader cache can be reused on subsequent launches. Leave the
   game data and generated caches outside the source checkout.
 
@@ -94,7 +95,7 @@ tested, and R36S performance tuning is ongoing.
 - [x] Sound: dcrt's NGS mixer with LibAtrac9 and SDL output.
 - [x] Input: controller navigation through the title, opening room,
       and Valkyrie entry.
-- [ ] Persistent saves and wider PortMaster compatibility testing.
+- [ ] Wider PortMaster compatibility testing.
 - [ ] Sustained 30 FPS in heavy Valkyrie scenes on the R36S.
 
 ### About the frame rate
