@@ -12,6 +12,10 @@
 #include <ucontext.h>
 #include <unistd.h>
 
+#ifdef OSRT_DCRT_GXM
+int osrt_cache_notice(void);
+#endif
+
 #define PT_LOAD 1u
 #define PT_SCE_RELA 0x60000000u
 
@@ -681,6 +685,10 @@ static int module_start_probe(const char *const *paths, size_t count,
 
 int main(int argc, char **argv)
 {
+#ifdef OSRT_DCRT_GXM
+    if (argc == 2 && strcmp(argv[1], "--cache-progress") == 0)
+        return osrt_cache_notice();
+#endif
     if (argc >= 4 && strcmp(argv[1], "--boot-trace") == 0)
         return module_start_probe((const char *const *)&argv[2],
                                   (size_t)(argc - 2), 1, 1, 1);

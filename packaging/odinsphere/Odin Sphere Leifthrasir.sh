@@ -35,7 +35,54 @@ export SDL_GAMECONTROLLERCONFIG="$sdl_controllerconfig"
 export OSRT_SESSION_SAVE=1
 export DCRT_RES_SCALE=0.55
 export DCRT_SHADER_CACHE="$GAMEDIR/shadercache"
+
+# Adapted from dcrt's first-exit texture preparation. The game records
+# sources during play and the separate encoder runs after a clean exit.
+cache="$GAMEDIR/texturecache"
+capture="$cache/capture"
+encoder="$GAMEDIR/osrt-etc2-build"
+prepare_cache=0
+if [ "${DCRT_ETC2_AUTO:-1}" != 0 ] && [ -z "${DCRT_ETC2_CACHE:-}" ] &&
+   [ -z "${DCRT_ETC2_CAPTURE:-}" ]; then
+  if compgen -G "$cache/*.etc2" >/dev/null; then
+    export DCRT_ETC2_CACHE="$cache"
+  fi
+  if [ ! -f "$cache/.initial-build-v1" ] && [ -f "$encoder" ]; then
+    $ESUDO chmod +x "$encoder" 2>/dev/null
+    if [ -x "$encoder" ] && mkdir -p "$capture"; then
+      prepare_cache=1
+      if ! compgen -G "$capture/*.rgba" >/dev/null; then
+        export DCRT_ETC2_CAPTURE="$capture"
+        export DCRT_ETC2_CAPTURE_AUTO=1
+      fi
+    fi
+  fi
+fi
+
 pm_platform_helper "$GAMEDIR/osrt-audit"
 ./osrt-audit --boot-trace gamedata/eboot.bin "${modules[@]}"
-echo "OSRT exited with code $?"
+game_status=$?
+echo "OSRT exited with code $game_status"
+
+if [ "$prepare_cache" = 1 ] && [ "$game_status" = 0 ]; then
+  rm -f -- "$capture/"*.rgba.tmp.?????? "$cache/"*.etc2.tmp.??????
+  if compgen -G "$capture/*.rgba" >/dev/null; then
+    echo "Building texture cache for the next launch..."
+    encode=("$encoder" "$capture" "$cache" --consume)
+    if command -v timeout >/dev/null 2>&1; then
+      encode=(timeout 120 "${encode[@]}")
+    fi
+    if (
+      ./osrt-audit --cache-progress &
+      notice_pid=$!
+      trap 'kill -KILL "$notice_pid" 2>/dev/null; wait "$notice_pid" 2>/dev/null' EXIT
+      "${encode[@]}"
+    ); then
+      touch "$cache/.initial-build-v1"
+      rmdir "$capture" 2>/dev/null
+    else
+      echo "Texture preparation stopped. Completed entries will be used on the next launch."
+    fi
+  fi
+fi
 pm_finish

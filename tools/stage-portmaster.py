@@ -22,10 +22,21 @@ LICENSES = {
 }
 
 
+def is_armhf(path):
+    if not path.is_file():
+        return False
+    with path.open("rb") as file:
+        elf = file.read(52)
+    return (len(elf) == 52 and elf[:6] == b"\x7fELF\x01\x01" and
+            int.from_bytes(elf[18:20], "little") == 40 and
+            bool(int.from_bytes(elf[36:40], "little") & 0x400))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("portmaster_new", type=Path, help="PortMaster-New checkout")
-    parser.add_argument("runtime", type=Path, help="ARMv7 OSRT build with OSRT_STATIC_CXX_RUNTIME=OFF")
+    parser.add_argument("runtime", type=Path,
+                        help="armhf osrt-audit from a build with the ETC2 encoder enabled")
     parser.add_argument("screenshot", type=Path, help="640x480 PNG gameplay capture")
     args = parser.parse_args()
 
@@ -36,19 +47,19 @@ def main():
     if dest.exists():
         parser.error(f"choose a checkout without an existing port at {dest}")
 
-    with args.runtime.open("rb") as file:
-        elf = file.read(52)
-    if (len(elf) != 52 or elf[:6] != b"\x7fELF\x01\x01" or
-            int.from_bytes(elf[18:20], "little") != 40 or
-            not int.from_bytes(elf[36:40], "little") & 0x400):
+    if not is_armhf(args.runtime):
         parser.error("runtime must be a little-endian ARM hard-float ELF")
+    encoder = args.runtime.with_name("osrt-etc2-build")
+    if not is_armhf(encoder):
+        parser.error(f"missing or invalid armhf ETC2 encoder: {encoder}")
     with args.screenshot.open("rb") as file:
         png = file.read(24)
     if (png[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR" or
             int.from_bytes(png[16:20], "big") != 640 or
             int.from_bytes(png[20:24], "big") != 480):
         parser.error("screenshot must be a 640x480 PNG")
-    for source in LICENSES.values():
+    licenses = {**LICENSES, "LICENSE.etc2comp.txt": args.runtime.with_name("etc2comp-LICENSE.txt")}
+    for source in licenses.values():
         if not source.is_file():
             parser.error(f"license file missing: {source}")
 
@@ -60,9 +71,10 @@ def main():
         (dest / name).write_bytes(data)
     shutil.copyfile(PORT / "odinsphere/gamedata/README.txt", payload / "gamedata/README.txt")
     shutil.copyfile(args.runtime, payload / "osrt-audit")
+    shutil.copyfile(encoder, payload / "osrt-etc2-build")
     shutil.copyfile(args.screenshot, dest / "screenshot.png")
     shutil.copyfile(PORT / "cover.png", dest / "cover.png")
-    for name, source in LICENSES.items():
+    for name, source in licenses.items():
         shutil.copyfile(source, payload / "licenses" / name)
     print(dest)
 

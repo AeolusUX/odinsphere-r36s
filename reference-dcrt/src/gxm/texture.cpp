@@ -6,16 +6,22 @@
 // 16-bit normalized, BGRA or RGTC/BPTC formats in core.
 #include "texture.h"
 #include "../video.h"
+#include "etc2_cache.h"
 
 #include <algorithm>
 #include <bit>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
+#include <filesystem>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 #include <gxm/functions.h>
@@ -434,15 +440,52 @@ void async_upload(const uint8_t *rgba, uint32_t w, uint32_t h) {
 
 // The slot format comes from dcrt's etc2-fix-v2 branch. The handheld only
 // reads finished entries. Entries use a separate key for each BC format.
-#pragma pack(push, 1)
-struct Etc2Header {
-    char magic[8];
-    uint32_t version, source_width, source_height, width, height, mip_count, format, payload_size;
-    uint64_t source_hash;
-    uint32_t payload_hash;
+// Adapted from dcrt's first-exit ETC2 capture. The game can exit immediately,
+// so only complete files published by the writer are offered to the encoder.
+class Etc2CaptureQueue {
+public:
+    Etc2CaptureQueue() { std::thread([this] { run(); }).detach(); }
+
+    void enqueue(const std::string &path, const uint8_t *rgba, size_t bytes) {
+        std::lock_guard lock(mutex);
+        if (staged + bytes > 32u * 1024 * 1024 || pending + bytes > 8u * 1024 * 1024 ||
+            seen.size() >= 128 || !seen.emplace(path).second)
+            return;
+        jobs.push_back({path, {rgba, rgba + bytes}});
+        staged += bytes;
+        pending += bytes;
+        ready.notify_one();
+    }
+
+private:
+    struct Job {
+        std::string path;
+        std::vector<uint8_t> rgba;
+    };
+
+    void run() {
+        for (;;) {
+            Job job;
+            {
+                std::unique_lock lock(mutex);
+                ready.wait(lock, [this] { return !jobs.empty(); });
+                job = std::move(jobs.front());
+                jobs.pop_front();
+            }
+            std::error_code error;
+            if (!std::filesystem::exists(job.path, error) && !error)
+                etc2_write_file(job.path, nullptr, 0, job.rgba.data(), job.rgba.size());
+            std::lock_guard lock(mutex);
+            pending -= job.rgba.size();
+        }
+    }
+
+    std::mutex mutex;
+    std::condition_variable ready;
+    std::deque<Job> jobs;
+    std::unordered_set<std::string> seen;
+    size_t staged = 0, pending = 0;
 };
-#pragma pack(pop)
-static_assert(sizeof(Etc2Header) == 52);
 
 static bool upload_cached_etc2(const std::string &path, uint64_t key, uint32_t width, uint32_t height) {
     const auto close_file = [](FILE *file) { std::fclose(file); };
@@ -463,10 +506,7 @@ static bool upload_cached_etc2(const std::string &path, uint64_t key, uint32_t w
     std::vector<uint8_t> blocks(bytes);
     if (std::fread(blocks.data(), 1, bytes, file.get()) != bytes || std::fgetc(file.get()) != EOF)
         return false;
-    uint32_t checksum = 2166136261u;
-    for (uint8_t byte : blocks)
-        checksum = (checksum ^ byte) * 16777619u;
-    if (checksum != header.payload_hash)
+    if (etc2_checksum(blocks.data(), blocks.size()) != header.payload_hash)
         return false;
 
     const auto gl_start = std::chrono::steady_clock::now();
@@ -644,6 +684,10 @@ bool upload_texture(const SceGxmTexture &gxm_texture, uint64_t source_hash, bool
             && pixels_per_stride % 8 == 0 && memory_height % 8 == 0;
         static const char *const etc2_cache = std::getenv("DCRT_ETC2_CACHE");
         static const char *const etc2_capture = std::getenv("DCRT_ETC2_CAPTURE");
+        static const bool auto_capture = [] {
+            const char *mode = std::getenv("DCRT_ETC2_CAPTURE_AUTO");
+            return mode && std::strcmp(mode, "1") == 0;
+        }();
         static const bool trace_etc2 = [] {
             const char *trace = std::getenv("DCRT_TRACE_GXM");
             return trace && *trace && std::strcmp(trace, "0") != 0;
@@ -652,7 +696,7 @@ bool upload_texture(const SceGxmTexture &gxm_texture, uint64_t source_hash, bool
         if (((etc2_cache && *etc2_cache) || (etc2_capture && *etc2_capture)) && fused && !half &&
             texture_type == SCE_GXM_TEXTURE_SWIZZLED && total_mip == 1 && !gxm_texture.gamma_mode &&
             width == pixels_per_stride && height == memory_height && width >= 8 && height >= 8 &&
-            size_t(width) * height <= 1024 * 1024) {
+            size_t(width) * height <= etc2_max_pixels) {
             const uint64_t key = source_hash ^ (static_cast<uint64_t>(bc_fmt) << 60);
             char name[96];
             std::snprintf(name, sizeof name, "%016llx_%ux%u_%ux%u_1_%08x",
@@ -673,12 +717,19 @@ bool upload_texture(const SceGxmTexture &gxm_texture, uint64_t source_hash, bool
                 bc_fmt, half);
             if (etc2_capture && *etc2_capture && !cache_name.empty()) {
                 const std::string path = std::string(etc2_capture) + "/" + cache_name + ".rgba";
-                if (FILE *file = std::fopen(path.c_str(), "wbx")) {
-                    const size_t bytes = size_t(width) * height * 4;
-                    const bool saved = std::fwrite(decoded.data(), 1, bytes, file) == bytes;
-                    if (std::fclose(file) != 0 || !saved)
-                        std::remove(path.c_str());
-                    else if (trace_etc2)
+                const size_t bytes = size_t(width) * height * 4;
+                if (auto_capture) {
+                    try {
+                        // The writer lives until the process exits.
+                        static auto *queue = new Etc2CaptureQueue;
+                        queue->enqueue(path, decoded.data(), bytes);
+                    } catch (const std::exception &) {
+                        // Cache preparation is optional under memory pressure.
+                    }
+                } else {
+                    std::error_code error;
+                    if (!std::filesystem::exists(path, error) && !error &&
+                        etc2_write_file(path, nullptr, 0, decoded.data(), bytes) && trace_etc2)
                         std::fprintf(stderr, "[dcrt] ETC2 capture %s BC%d\n", cache_name.c_str(), bc_fmt);
                 }
             }

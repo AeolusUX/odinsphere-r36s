@@ -8,6 +8,7 @@ else()
 endif()
 option(OSRT_DCRT_GXM "Build with the dcrt GLES renderer and GXP translator" ${OSRT_DCRT_GXM_DEFAULT})
 option(OSRT_STATIC_CXX_RUNTIME "Statically link the GNU C++ runtime in ARM diagnostic builds" ON)
+option(OSRT_ETC2_ENCODER "Build the separate ETC2 cache encoder for PortMaster" OFF)
 
 find_library(OSRT_ZLIB_LIBRARY NAMES z libz.so.1
     PATHS "/usr/lib/${CMAKE_LIBRARY_ARCHITECTURE}"
@@ -31,8 +32,29 @@ endif()
 
 add_executable(osrt-audit tools/osrt-audit.c)
 target_link_libraries(osrt-audit PRIVATE osrt_elf)
+if(OSRT_DCRT_GXM)
+    target_sources(osrt-audit PRIVATE src/cache_notice.c)
+    target_include_directories(osrt-audit PRIVATE "${OSRT_DCRT_DIR}/src")
+    target_compile_definitions(osrt-audit PRIVATE OSRT_DCRT_GXM=1)
+endif()
 if(OSRT_STATIC_CXX_RUNTIME AND OSRT_DCRT_GXM AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm|armv7.*|armhf)$"
    AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_link_options(osrt-audit PRIVATE -static-libstdc++ -static-libgcc)
+endif()
+
+if(OSRT_ETC2_ENCODER)
+    enable_language(CXX)
+    include(FetchContent)
+    FetchContent_Declare(etc2comp
+        GIT_REPOSITORY https://github.com/google/etc2comp.git
+        GIT_TAG 39422c1aa2f4889d636db5790af1d0be6ff3a226
+        SOURCE_SUBDIR EtcLib)
+    FetchContent_MakeAvailable(etc2comp)
+    add_executable(osrt-etc2-build tools/osrt-etc2-build.cpp src/etc2_cache.cpp)
+    target_compile_features(osrt-etc2-build PRIVATE cxx_std_17)
+    target_include_directories(osrt-etc2-build PRIVATE src
+        "${etc2comp_SOURCE_DIR}/EtcLib/Etc" "${etc2comp_SOURCE_DIR}/EtcLib/EtcCodec")
+    target_link_libraries(osrt-etc2-build PRIVATE EtcLib Threads::Threads)
+    configure_file("${etc2comp_SOURCE_DIR}/LICENSE" etc2comp-LICENSE.txt COPYONLY)
 endif()
 

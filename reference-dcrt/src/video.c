@@ -94,6 +94,7 @@ GL_FUNCS(X)
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_tried, g_active;
+static int g_status_only;
 static SDL_Window *g_window;
 static SDL_GLContext g_ctx;
 static SDL_GameController *g_pad;
@@ -854,7 +855,8 @@ static void draw_and_swap(GLuint tex, uint32_t width, uint32_t height)
     g_last_h = height;
     clock_gettime(CLOCK_MONOTONIC, &g_last_present);
     p_SDL_GL_SwapWindow(g_window);
-    pump();
+    if (!g_status_only)
+        pump();
 }
 
 void video_present(const void *base, uint32_t pitch, uint32_t width,
@@ -898,6 +900,12 @@ void video_present_texture(unsigned tex, uint32_t width, uint32_t height)
     draw_and_swap(tex, width, height);
     pthread_mutex_unlock(&g_lock);
     video_gl_release();
+}
+
+void video_present_status(const void *rgba, uint32_t width, uint32_t height)
+{
+    g_status_only = 1;
+    video_present(rgba, width, width, height, 0);
 }
 
 void video_set_hooks(VideoInputHook input, VideoOverlayHook overlay)

@@ -7,8 +7,13 @@ requires glibc 2.38 or later and `GLIBCXX_3.4.32`.
 
 ## Build the ZIP
 
-Build OSRT with the [ARM Docker setup](../README.md#build), adding
-`-DOSRT_STATIC_CXX_RUNTIME=OFF` to the CMake configure command. Use a clean
+Build OSRT with the [ARM Docker setup](../README.md#build). Add
+`-DOSRT_STATIC_CXX_RUNTIME=OFF -DOSRT_ETC2_ENCODER=ON` to the CMake
+configure command and build both targets with
+`cmake --build . --target osrt-audit osrt-etc2-build -j4`.
+The encoder uses the pinned Apache-2.0 Etc2Comp dependency from dcrt's
+encoder build. The staging tool takes the encoder and its license from
+the runtime's build directory. Use a clean
 [PortMaster-New](https://github.com/PortsMaster/PortMaster-New) checkout
 and a 640×480 PNG gameplay capture. Run from the OSRT repository:
 

@@ -35,6 +35,8 @@ void video_present_texture(unsigned tex, uint32_t width, uint32_t height);
  * pitch pixels per row. Only A8B8G8R8 (format 0) is handled. */
 void video_present(const void *base, uint32_t pitch, uint32_t width,
                    uint32_t height, uint32_t format);
+/* Presents a status screen in a process that does not handle game input. */
+void video_present_status(const void *rgba, uint32_t width, uint32_t height);
 
 /* Vita controller state: SCE_CTRL_* button bits and sticks (0..255,
  * 128 centred). Pumps window events when video is active. */

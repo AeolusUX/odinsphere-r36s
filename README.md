@@ -105,12 +105,15 @@ averaged **19–20 FPS** on the R36S and about **27 FPS** on the AIS with
 stock performance clocks. A later Valkyrie Act 2 sample on the AIS
 averaged about **20 FPS**.
 
-On the R36S, the opt-in ETC2 cache reduced logged BC uploads taking
+On the R36S, the earlier ETC2 trial reduced logged BC uploads taking
 at least 4 ms from **31 to 3** through frame 4800. The dialogue averaged
-**19.35 FPS** with the cache and **19.33 FPS** without it. The runtime
-reads a prepared cache through `DCRT_ETC2_CACHE` and falls back to its
-usual texture path for missing entries. The offline encoder adapter
-is in `tools/osrt-etc2-build.cpp`.
+**19.35 FPS** with the cache and **19.33 FPS** without it.
+
+The PortMaster launcher can prepare a texture cache after the first clean
+exit. OSRT collects a limited sample while you play and shows a notice
+while the encoder runs. Later launches use finished entries and decode
+textures normally on a cache miss. The standalone runtime can still read
+a prepared cache through `DCRT_ETC2_CACHE`.
 
 ## Build
 

@@ -54,6 +54,7 @@ target_link_libraries(osrt_dcrt_translator PUBLIC fmt::fmt PRIVATE SPIRV spirv-c
 
 add_library(osrt_dcrt_gxm STATIC
     "${PROJECT_SOURCE_DIR}/src/dcrt_gxm.cpp"
+    "${PROJECT_SOURCE_DIR}/src/etc2_cache.cpp"
     "${OSRT_DCRT_DIR}/src/gxm/gl.cpp"
     "${OSRT_DCRT_DIR}/src/gxm/texture.cpp"
     "${OSRT_DCRT_DIR}/src/nid_lookup.c"
