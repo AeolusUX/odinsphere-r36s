@@ -13,7 +13,8 @@ Build OSRT with the [ARM Docker setup](../README.md#build). Add
 configure command and build both targets with
 `cmake --build . --target osrt-audit osrt-etc2-build -j4`.
 The encoder uses the pinned Apache-2.0 Etc2Comp dependency from dcrt's
-encoder build. The staging tool takes the encoder and its license from
+encoder build, and the BSD-3-Clause etcpak in `third_party/etcpak` for the
+pre-launch build from the game archives (`osrt-etc2-build --from-game`). The staging tool takes the encoder and its license from
 the runtime's build directory. Use a clean
 [PortMaster-New](https://github.com/PortsMaster/PortMaster-New) checkout
 and a 640×480 PNG gameplay capture. Run from the OSRT repository:

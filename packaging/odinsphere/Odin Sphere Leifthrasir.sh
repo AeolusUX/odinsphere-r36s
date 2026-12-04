@@ -59,6 +59,31 @@ encoder="$GAMEDIR/$ENCODER"
 prepare_cache=0
 if [ "${DCRT_ETC2_AUTO:-1}" != 0 ] && [ -z "${DCRT_ETC2_CACHE:-}" ] &&
    [ -z "${DCRT_ETC2_CAPTURE:-}" ]; then
+  # Before the first launch, build the cache straight from the game's
+  # archives (about a minute on the R36S). Textures the game makes at run
+  # time are still captured during play and encoded after a clean exit.
+  if [ ! -f "$cache/.prebuild-v1" ] && [ -f "$encoder" ]; then
+    $ESUDO chmod +x "$encoder" 2>/dev/null
+    if [ -x "$encoder" ] && mkdir -p "$cache"; then
+      echo "Building texture cache from the game files..."
+      prebuild=("$encoder" --from-game gamedata "$cache")
+      if command -v timeout >/dev/null 2>&1; then
+        prebuild=(timeout 900 "${prebuild[@]}")
+      fi
+      if (
+        "./$BINARY" --cache-progress &
+        notice_pid=$!
+        trap 'kill -KILL "$notice_pid" 2>/dev/null; wait "$notice_pid" 2>/dev/null' EXIT
+        "${prebuild[@]}" | grep -v '^progress '
+        exit "${PIPESTATUS[0]}"
+      ); then
+        touch "$cache/.prebuild-v1"
+      else
+        rm -f -- "$cache/"*.etc2.tmp.??????
+        echo "Texture cache build stopped. It continues on the next launch."
+      fi
+    fi
+  fi
   if compgen -G "$cache/*.etc2" >/dev/null; then
     export DCRT_ETC2_CACHE="$cache"
   fi

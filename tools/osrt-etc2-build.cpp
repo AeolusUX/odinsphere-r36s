@@ -62,7 +62,12 @@ static bool encode(const fs::directory_entry &entry, const fs::path &dir, bool c
     return true;
 }
 
+int prebuild_main(int argc, char **argv);
+
 int main(int argc, char **argv) {
+    // --from-game <gamedata> <cache>: build the cache from the game archives.
+    if (argc >= 2 && std::string(argv[1]) == "--from-game")
+        return prebuild_main(argc - 1, argv + 1);
     const bool consume = argc == 4 && std::string(argv[3]) == "--consume";
     if (argc != 3 && !consume) {
         std::fprintf(stderr, "usage: osrt-etc2-build <rgba-input-dir> <cache-output-dir> [--consume]\n");

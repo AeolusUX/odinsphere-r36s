@@ -62,7 +62,8 @@ def main():
             int.from_bytes(png[16:20], "big") != 640 or
             int.from_bytes(png[20:24], "big") != 480):
         parser.error("screenshot must be a 640x480 PNG")
-    licenses = {**LICENSES, "LICENSE.etc2comp.txt": args.runtime.with_name("etc2comp-LICENSE.txt")}
+    licenses = {**LICENSES, "LICENSE.etc2comp.txt": args.runtime.with_name("etc2comp-LICENSE.txt"),
+                "LICENSE.etcpak.txt": args.runtime.with_name("etcpak-LICENSE.txt")}
     compat = {}
     if args.glibc228:
         for name in ("osrt-audit-glibc2.28", "osrt-etc2-build-glibc2.28"):

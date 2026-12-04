@@ -11,8 +11,9 @@ with Select + L1 + R1. To restore or import a save, copy a backup folder (or
 a folder holding `OS2SAVEFILE00.DAT`) into `ports/odinsphere/save-import/`
 and launch the game: the current save is backed up first.
 
-After the first clean exit, the port may spend up to two minutes building
-a texture cache for later launches. Delete `ports/odinsphere/texturecache/`
+Before the first launch, the port builds a texture cache from your game
+files, which takes about a minute. After the first clean exit it may spend
+up to two more minutes adding textures it saw during play. Delete `ports/odinsphere/texturecache/`
 to rebuild it, or set `DCRT_ETC2_AUTO=0` in the launcher environment to
 disable automatic texture caching.
 

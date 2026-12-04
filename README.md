@@ -140,8 +140,9 @@ On the R36S, the earlier ETC2 trial reduced logged BC uploads taking
 at least 4 ms from **31 to 3** through frame 4800. The dialogue averaged
 **19.35 FPS** with the cache and **19.33 FPS** without it.
 
-The PortMaster launcher can prepare a texture cache after the first clean
-exit. OSRT collects a limited sample while you play and shows a notice
+The PortMaster launcher builds a texture cache from the game archives
+before the first launch (`osrt-etc2-build --from-game <gamedata> <cache>`,
+using etcpak), and can add to it after the first clean exit. OSRT collects a limited sample while you play and shows a notice
 while the encoder runs. Later launches use finished entries and decode
 textures normally on a cache miss. The standalone runtime can still read
 a prepared cache through `DCRT_ETC2_CACHE`.

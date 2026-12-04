@@ -63,11 +63,21 @@ if(OSRT_ETC2_ENCODER)
         GIT_TAG 39422c1aa2f4889d636db5790af1d0be6ff3a226
         SOURCE_SUBDIR EtcLib)
     FetchContent_MakeAvailable(etc2comp)
-    add_executable(osrt-etc2-build tools/osrt-etc2-build.cpp src/etc2_cache.cpp)
-    target_compile_features(osrt-etc2-build PRIVATE cxx_std_17)
+    configure_file("${etc2comp_SOURCE_DIR}/LICENSE" etc2comp-LICENSE.txt COPYONLY)
+
+    set(ETCPAK_DIR "${PROJECT_SOURCE_DIR}/third_party/etcpak")
+    add_library(etcpak_lite STATIC "${ETCPAK_DIR}/ProcessRGB.cpp" "${ETCPAK_DIR}/Decode.cpp"
+        "${ETCPAK_DIR}/Tables.cpp" "${ETCPAK_DIR}/Dither.cpp" "${ETCPAK_DIR}/bcdec.c")
+    target_compile_features(etcpak_lite PRIVATE cxx_std_17)
+    target_compile_options(etcpak_lite PRIVATE -O3)
+    target_include_directories(etcpak_lite PUBLIC "${ETCPAK_DIR}")
+    # One encoder binary: the first-exit capture encoder (etc2comp) and the
+    # pre-launch build from the game archives (--from-game, etcpak).
+    add_executable(osrt-etc2-build tools/osrt-etc2-build.cpp tools/osrt-etc2-prebuild.cpp src/etc2_cache.cpp)
+    target_compile_features(osrt-etc2-build PRIVATE cxx_std_20)
     target_include_directories(osrt-etc2-build PRIVATE src
         "${etc2comp_SOURCE_DIR}/EtcLib/Etc" "${etc2comp_SOURCE_DIR}/EtcLib/EtcCodec")
-    target_link_libraries(osrt-etc2-build PRIVATE EtcLib Threads::Threads)
-    configure_file("${etc2comp_SOURCE_DIR}/LICENSE" etc2comp-LICENSE.txt COPYONLY)
+    target_link_libraries(osrt-etc2-build PRIVATE EtcLib etcpak_lite Threads::Threads)
+    configure_file("${ETCPAK_DIR}/LICENSE.txt" etcpak-LICENSE.txt COPYONLY)
 endif()
 

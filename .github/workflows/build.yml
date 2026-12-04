@@ -47,6 +47,7 @@ jobs:
             build-armhf/dcrt/osrt-audit
             build-armhf/dcrt/osrt-etc2-build
             build-armhf/dcrt/etc2comp-LICENSE.txt
+            build-armhf/dcrt/etcpak-LICENSE.txt
             build-glibc228/osrt-audit-glibc2.28
             build-glibc228/osrt-etc2-build-glibc2.28
             build-glibc228/*-LICENSE.txt
