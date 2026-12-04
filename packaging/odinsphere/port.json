@@ -7,7 +7,7 @@
     "title": "Odin Sphere Leifthrasir",
     "porter": ["AeolusUX"],
     "desc": "Run the US PS Vita version of Vanillaware's Odin Sphere Leifthrasir on ARM Linux using OSRT.",
-    "inst": "Copy the contents of your own decrypted US PS Vita game folder (PCSE00899 v01.00) into ports/odinsphere/gamedata. Launch from Ports. Saves last for the current session.",
+    "inst": "Copy the contents of your own decrypted US PS Vita game folder (PCSE00899 v01.00) into ports/odinsphere/gamedata. Launch from Ports. Saves are stored in ports/odinsphere/save/.",
     "genres": ["action", "rpg"],
     "image": null,
     "rtr": false,
@@ -16,6 +16,6 @@
     "availability": "paid",
     "reqs": [],
     "arch": ["armhf"],
-    "min_glibc": "2.38"
+    "min_glibc": "2.28"
   }
 }

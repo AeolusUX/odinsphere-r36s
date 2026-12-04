@@ -26,3 +26,4 @@ texturecache/
 # Private project notes
 /AGENTS.md
 /PORTING_PLAN.md
+/build-glibc228/

@@ -21,6 +21,10 @@ GAMEDIR=/$directory/ports/odinsphere
 cd "$GAMEDIR" || { pm_finish; exit 1; }
 exec > >(tee "$GAMEDIR/log.txt") 2>&1
 
+# Log header for bug reports; OSRT adds its build and settings lines.
+echo "=== Odin Sphere Leifthrasir port log, $(date '+%Y-%m-%d %H:%M:%S') ==="
+echo "device: ${DEVICE_NAME:-?}, CFW: ${CFW_NAME:-?} ${CFW_VERSION:-}, screen: ${DISPLAY_WIDTH:-?}x${DISPLAY_HEIGHT:-?}"
+
 modules=(gamedata/sce_module/{libc,libface,libfios2,libsmart,libult}.suprx)
 for file in gamedata/eboot.bin gamedata/Odin2_{BT,OR,RE}_US.CPK "${modules[@]}"; do
   if [ ! -r "$file" ]; then
@@ -30,17 +34,28 @@ for file in gamedata/eboot.bin gamedata/Odin2_{BT,OR,RE}_US.CPK "${modules[@]}";
   fi
 done
 
-$ESUDO chmod +x "$GAMEDIR/osrt-audit"
+# Use the glibc 2.28 build (static C++ runtime) when the normal one cannot
+# start on this firmware: then it does not even print its usage line.
+$ESUDO chmod +x "$GAMEDIR/osrt-audit" "$GAMEDIR/osrt-audit-glibc2.28" 2>/dev/null
+BINARY=osrt-audit
+ENCODER=osrt-etc2-build
+if ! "$GAMEDIR/osrt-audit" 2>&1 | grep -q '^usage:' && [ -x "$GAMEDIR/osrt-audit-glibc2.28" ]; then
+  BINARY=osrt-audit-glibc2.28
+  ENCODER=osrt-etc2-build-glibc2.28
+fi
+echo "binary: $BINARY"
+
 export SDL_GAMECONTROLLERCONFIG="$sdl_controllerconfig"
 export OSRT_SAVE_DIR="${OSRT_SAVE_DIR:-$GAMEDIR/save}"
-export DCRT_RES_SCALE=0.55
+# The render scale comes from settings.txt (performance=1, the default,
+# draws at 0.55); DCRT_RES_SCALE set before launch still wins.
 export DCRT_SHADER_CACHE="$GAMEDIR/shadercache"
 
 # Adapted from dcrt's first-exit texture preparation. The game records
 # sources during play and the separate encoder runs after a clean exit.
 cache="$GAMEDIR/texturecache"
 capture="$cache/capture"
-encoder="$GAMEDIR/osrt-etc2-build"
+encoder="$GAMEDIR/$ENCODER"
 prepare_cache=0
 if [ "${DCRT_ETC2_AUTO:-1}" != 0 ] && [ -z "${DCRT_ETC2_CACHE:-}" ] &&
    [ -z "${DCRT_ETC2_CAPTURE:-}" ]; then
@@ -59,10 +74,10 @@ if [ "${DCRT_ETC2_AUTO:-1}" != 0 ] && [ -z "${DCRT_ETC2_CACHE:-}" ] &&
   fi
 fi
 
-pm_platform_helper "$GAMEDIR/osrt-audit"
-./osrt-audit --boot-trace gamedata/eboot.bin "${modules[@]}"
+pm_platform_helper "$GAMEDIR/$BINARY"
+"./$BINARY" --run gamedata/eboot.bin
 game_status=$?
-echo "OSRT exited with code $game_status"
+echo "=== $BINARY exited with code $game_status ==="
 
 if [ "$prepare_cache" = 1 ] && [ "$game_status" = 0 ]; then
   rm -f -- "$capture/"*.rgba.tmp.?????? "$cache/"*.etc2.tmp.??????
@@ -73,7 +88,7 @@ if [ "$prepare_cache" = 1 ] && [ "$game_status" = 0 ]; then
       encode=(timeout 120 "${encode[@]}")
     fi
     if (
-      ./osrt-audit --cache-progress &
+      "./$BINARY" --cache-progress &
       notice_pid=$!
       trap 'kill -KILL "$notice_pid" 2>/dev/null; wait "$notice_pid" 2>/dev/null' EXIT
       "${encode[@]}"

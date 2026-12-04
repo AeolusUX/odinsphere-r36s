@@ -3,6 +3,7 @@
 """Stage OSRT for PortMaster-New's checker and archive builder."""
 
 import argparse
+import json
 import shutil
 from pathlib import Path
 
@@ -38,6 +39,9 @@ def main():
     parser.add_argument("runtime", type=Path,
                         help="armhf osrt-audit from a build with the ETC2 encoder enabled")
     parser.add_argument("screenshot", type=Path, help="640x480 PNG gameplay capture")
+    parser.add_argument("--glibc228", type=Path, metavar="DIR",
+                        help="build directory of tools/build-glibc228.sh (ETC2=1): adds the "
+                             "glibc 2.28 fallback binaries the launcher picks on older firmware")
     args = parser.parse_args()
 
     root = args.portmaster_new.resolve()
@@ -59,6 +63,15 @@ def main():
             int.from_bytes(png[20:24], "big") != 480):
         parser.error("screenshot must be a 640x480 PNG")
     licenses = {**LICENSES, "LICENSE.etc2comp.txt": args.runtime.with_name("etc2comp-LICENSE.txt")}
+    compat = {}
+    if args.glibc228:
+        for name in ("osrt-audit-glibc2.28", "osrt-etc2-build-glibc2.28"):
+            path = args.glibc228 / name
+            if not is_armhf(path):
+                parser.error(f"missing or invalid armhf binary: {path}")
+            compat[name] = path
+        for name in ("libcxx", "libcxxabi", "libunwind", "zlib"):
+            licenses[f"LICENSE.{name}.txt"] = args.glibc228 / f"{name}-LICENSE.txt"
     for source in licenses.values():
         if not source.is_file():
             parser.error(f"license file missing: {source}")
@@ -69,9 +82,16 @@ def main():
     for name in ("Odin Sphere Leifthrasir.sh", "port.json", "gameinfo.xml", "README.md"):
         data = (PORT / name).read_bytes().replace(b"\r\n", b"\n")
         (dest / name).write_bytes(data)
+    if not compat:
+        # Without the fallback the package needs the normal build's glibc.
+        port = json.loads((dest / "port.json").read_text())
+        port["attr"]["min_glibc"] = "2.38"
+        (dest / "port.json").write_text(json.dumps(port, indent=2) + "\n")
     shutil.copyfile(PORT / "odinsphere/gamedata/README.txt", payload / "gamedata/README.txt")
     shutil.copyfile(args.runtime, payload / "osrt-audit")
     shutil.copyfile(encoder, payload / "osrt-etc2-build")
+    for name, source in compat.items():
+        shutil.copyfile(source, payload / name)
     shutil.copyfile(args.screenshot, dest / "screenshot.png")
     shutil.copyfile(PORT / "cover.png", dest / "cover.png")
     for name, source in licenses.items():
