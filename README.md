@@ -73,6 +73,27 @@ Vita `app0:` mount. Set `OSRT_APP0` if you keep the game data elsewhere.
 - **Quit with Select + Start.** Builds with persistent saves store game
   progress in `ports/odinsphere/save/`. The published `v0.1.0-pre` still
   uses session-only saves.
+- Controls and `settings.txt` options are listed in the
+  [port notes](packaging/odinsphere/README.md).
+
+### Save backups
+
+Before the game overwrites its save, OSRT copies the previous one into
+`ports/odinsphere/save-backups/auto-<date>-<time>/` (at most one every two
+minutes; the last 10 are kept). Hold **Select + L1 + R1** for a second to
+make a `manual-` backup at any time.
+
+To restore a backup, or import a save from elsewhere, copy the backup folder
+(or any folder holding `OS2SAVEFILE00.DAT`) into
+`ports/odinsphere/save-import/` and launch the game. OSRT backs up the
+current save as `before-import-…`, loads the imported one, and moves the
+imported file to `save-backups/imported-…` so it is only imported once.
+
+### Updating
+
+Install the new `odinsphere.zip` over the old one. Keep `gamedata/`,
+`save/`, `save-backups/` and `settings.txt`; the launcher and runtime files
+are replaced.
 - The shader cache can be reused on subsequent launches. Leave the
   game data and generated caches outside the source checkout.
 
@@ -85,6 +106,9 @@ Vita `app0:` mount. Set `OSRT_APP0` if you keep the game data elsewhere.
   PCM queue lines. The R36S test used `AUDIODEV=plughw:0,0`.
   The AIS used `AUDIODEV=default` to share its ALSA mixer.
 - **Texture seams.** Use `DCRT_RES_SCALE=0.55` or higher.
+- **Older firmware** (glibc older than 2.38, or a missing `CXXABI_1.3.15`).
+  The package carries `osrt-audit-glibc2.28`, which the launcher uses when
+  the normal runtime cannot start. `log.txt` names the binary it picked.
 
 ## Status
 
@@ -133,11 +157,35 @@ docker build -t osrt-armhf-renderer:dev docker/armhf
 docker run --rm -v "${PWD}:/src" -w /src osrt-armhf-renderer:dev sh -c 'set -eu; mkdir -p build-armhf/dcrt; cd build-armhf/dcrt; cmake /src -DCMAKE_TOOLCHAIN_FILE=/src/cmake/armhf-toolchain.cmake -DCMAKE_BUILD_TYPE=Release; cmake --build . --target osrt-audit -j4'
 ~~~
 
-The resulting binary is `build-armhf/dcrt/osrt-audit`.
+The resulting binary is `build-armhf/dcrt/osrt-audit`. CMake builds
+Release by default, and the binary prints its git commit as
+`[osrt] build …` at startup.
+
+The package also carries `osrt-audit-glibc2.28` and
+`osrt-etc2-build-glibc2.28`, the same programs linked against glibc 2.28
+with a static C++ runtime, for older firmware. They are built with zig's
+clang, adapted from dcrt:
+
+~~~sh
+python3 -m venv zigenv && zigenv/bin/pip install ziglang==0.14.1
+ZIG="$PWD/zigenv/bin/python -m ziglang" ETC2=1 sh tools/build-glibc228.sh build-glibc228
+~~~
+
+The script stops if a binary needs anything newer than `GLIBC_2.28` or
+links `libstdc++`. The [CI workflow](.github/workflows/build.yml) runs both
+builds on each push to `main` and keeps the binaries for three days.
 
 ## Tests
 
-The ARM Docker build has been smoke-tested with `qemu-arm`. For a local
+The ARM Docker build has been smoke-tested with `qemu-arm`.
+`tests/save_backup_test.c` checks the save folder, backups and import on the
+host:
+
+~~~sh
+gcc -Iinclude -o save_backup_test tests/save_backup_test.c src/io.c
+mkdir -p /tmp/osrt-save-test && ./save_backup_test /tmp/osrt-save-test
+~~~
+ For a local
 offscreen renderer test, use SDL's `offscreen` video driver and Mesa
 `GALLIUM_DRIVER=softpipe`. Set `OSRT_RENDERER=software` to run the CPU
 diagnostic backend.
