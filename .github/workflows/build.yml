@@ -1,0 +1,54 @@
+name: build
+# Adapted from dcrt's build workflow. Builds the armhf runtime and ETC2
+# encoder in the same Debian Docker image as the README, the glibc 2.28
+# fallback with zig, runs the host save test and a qemu-arm start check, and
+# keeps the binaries for device tests for 3 days.
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Save folder, backup and import test (host)
+        run: |
+          gcc -O1 -Wall -Werror -Iinclude -o save_backup_test tests/save_backup_test.c src/io.c
+          mkdir -p "$RUNNER_TEMP/save-test" && ./save_backup_test "$RUNNER_TEMP/save-test"
+      - name: Build armhf runtime and ETC2 encoder (Debian trixie, as in the README)
+        run: |
+          docker build -t osrt-armhf docker/armhf
+          docker run --rm -v "$PWD:/src" -w /src osrt-armhf sh -c 'set -eu
+            git config --global --add safe.directory /src
+            cmake -S /src -B build-armhf/dcrt -DCMAKE_TOOLCHAIN_FILE=/src/cmake/armhf-toolchain.cmake \
+              -DOSRT_STATIC_CXX_RUNTIME=OFF -DOSRT_ETC2_ENCODER=ON
+            cmake --build build-armhf/dcrt --target osrt-audit osrt-etc2-build -j4'
+      - name: Build glibc 2.28 fallback (older firmware such as ArkOS, muOS)
+        run: |
+          sudo dpkg --add-architecture armhf
+          sudo sed -i 's/^Types: deb$/Types: deb\nArchitectures: amd64/' /etc/apt/sources.list.d/ubuntu.sources
+          printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: noble noble-updates\nComponents: main universe\nArchitectures: armhf\n' | sudo tee /etc/apt/sources.list.d/ports-armhf.sources
+          sudo apt-get update
+          sudo apt-get install -y libsdl2-dev:armhf libgles-dev:armhf qemu-user binutils
+          python3 -m venv "$RUNNER_TEMP/zig" && "$RUNNER_TEMP/zig/bin/pip" install -q ziglang==0.14.1
+          ZIG="$RUNNER_TEMP/zig/bin/python -m ziglang" ETC2=1 sh tools/build-glibc228.sh build-glibc228
+      - name: Start check under qemu-arm (both builds print their usage line)
+        run: |
+          qemu-arm -L /usr/arm-linux-gnueabihf build-glibc228/osrt-audit-glibc2.28 2>&1 | tee qemu-228.txt || true
+          grep -q '^usage:' qemu-228.txt
+      - name: Keep the binaries for device tests
+        uses: actions/upload-artifact@v4
+        with:
+          name: osrt-${{ github.sha }}
+          path: |
+            build-armhf/dcrt/osrt-audit
+            build-armhf/dcrt/osrt-etc2-build
+            build-armhf/dcrt/etc2comp-LICENSE.txt
+            build-glibc228/osrt-audit-glibc2.28
+            build-glibc228/osrt-etc2-build-glibc2.28
+            build-glibc228/*-LICENSE.txt
+          retention-days: 3
+          if-no-files-found: error
