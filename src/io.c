@@ -4,6 +4,7 @@
 #include "osrt/hle.h"
 
 #include <errno.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
@@ -38,6 +39,9 @@ static pthread_mutex_t io_lock = PTHREAD_MUTEX_INITIALIZER;
 static int app_root = -1, next_handle = 0x30000;
 static int startup_save_fd = -1;
 static int save_root = -1;
+/* OSRT_SAVE_DIR as given; save-backups/ and save-import/ sit beside it. */
+static char save_path[PATH_MAX];
+static void import_locked(void);
 static const char save_name[] = "OS2SAVEFILE00.DAT";
 static const char save_temp[] = ".osrt-pending-save";
 /* PCSE00899 writes its save as 1 MiB followed by a 105 KiB tail. */
@@ -102,6 +106,13 @@ int osrt_io_mount_app(const char *executable_path)
     if (save_root >= 0)
         close(save_root);
     save_root = saves;
+    if (saves >= 0) {
+        snprintf(save_path, sizeof save_path, "%s", save_dir);
+        size_t n = strlen(save_path);
+        while (n > 1 && save_path[n - 1] == '/')
+            save_path[--n] = '\0';
+        import_locked();
+    }
     trace_io = getenv("OSRT_IO_TRACE") != NULL;
     pthread_mutex_unlock(&io_lock);
     return 0;
@@ -179,6 +190,239 @@ static int publish_save(int source, off_t length)
     else if (fsync(save_root))
         fprintf(stderr, "OSRT save directory sync: %s\n", strerror(errno));
     return error;
+}
+
+/* Save backups and import, adapted from dcrt's savemgr.c
+ * (GPL-3.0-or-later) for Odin's single save file. Backups are folders in
+ * save-backups/ beside the save folder, named <kind>-<date>-<time>, each
+ * holding a copy of OS2SAVEFILE00.DAT, so a backup folder can be copied
+ * into save-import/ as is. */
+enum { AUTO_KEEP = 10, AUTO_GAP_S = 120 };
+
+static int sibling(const char *name, char *out, size_t len)
+{
+    const char *slash = strrchr(save_path, '/');
+    int n;
+    if (!slash)
+        n = snprintf(out, len, "%s", name);
+    else if (slash == save_path)
+        n = snprintf(out, len, "/%s", name);
+    else
+        n = snprintf(out, len, "%.*s/%s", (int)(slash - save_path), save_path, name);
+    return n < 0 || (size_t)n >= len ? -1 : 0;
+}
+
+static int save_size_ok(off_t size)
+{
+    return size >= SAVE_COMPLETE && size <= SAVE_LIMIT;
+}
+
+/* Copies the open save `source` to dir/name/OS2SAVEFILE00.DAT through a
+ * hidden folder, renamed once complete. */
+static int copy_save_to_folder(int source, const char *dir, const char *name)
+{
+    struct stat info;
+    if (fstat(source, &info) || !S_ISREG(info.st_mode) || !save_size_ok(info.st_size))
+        return EINVAL;
+    if (mkdir(dir, 0755) && errno != EEXIST)
+        return errno;
+    char hidden[PATH_MAX], final[PATH_MAX], file[PATH_MAX + 32];
+    if ((size_t)snprintf(hidden, sizeof hidden, "%s/.%s", dir, name) >= sizeof hidden ||
+        (size_t)snprintf(final, sizeof final, "%s/%s", dir, name) >= sizeof final ||
+        (size_t)snprintf(file, sizeof file, "%s/%s", hidden, save_name) >= sizeof file)
+        return ENAMETOOLONG;
+    if (!access(final, F_OK))
+        return EEXIST;
+    unlink(file);
+    rmdir(hidden);
+    if (mkdir(hidden, 0755))
+        return errno;
+    int fd = open(file, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    int error = fd < 0 ? errno : copy_save_bytes(fd, source, info.st_size);
+    if (fd >= 0 && !error && fsync(fd))
+        error = errno;
+    if (fd >= 0 && close(fd) && !error)
+        error = errno;
+    if (!error && rename(hidden, final))
+        error = errno;
+    if (error) {
+        unlink(file);
+        rmdir(hidden);
+    }
+    return error;
+}
+
+static int name_cmp(const void *a, const void *b)
+{
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+/* Deletes the oldest `prefix` backups beyond `keep` (names sort by time). */
+static void prune_backups(const char *dir, const char *prefix, int keep)
+{
+    DIR *d = opendir(dir);
+    if (!d)
+        return;
+    char *names[256];
+    int n = 0;
+    const size_t plen = strlen(prefix);
+    for (struct dirent *e; (e = readdir(d)) && n < 256;)
+        if (!strncmp(e->d_name, prefix, plen) && (names[n] = strdup(e->d_name)))
+            n++;
+    closedir(d);
+    qsort(names, (size_t)n, sizeof names[0], name_cmp);
+    for (int i = 0; i < n; i++) {
+        if (i < n - keep) {
+            char folder[PATH_MAX * 2], file[PATH_MAX * 2 + 32];
+            snprintf(folder, sizeof folder, "%s/%s", dir, names[i]);
+            snprintf(file, sizeof file, "%s/%s", folder, save_name);
+            if ((!unlink(file) || errno == ENOENT) && !rmdir(folder))
+                fprintf(stderr, "[osrt] save: removed old backup %s\n", names[i]);
+        }
+        free(names[i]);
+    }
+}
+
+/* Backs up the save on disk; caller holds io_lock. Returns 0 and the
+ * backup's name, or -1 when there is no save to back up. */
+static int backup_locked(const char *kind, char *name, size_t len)
+{
+    char dir[PATH_MAX], base[96];
+    int source = open_disk_save();
+    if (source < 0)
+        return -1;
+    time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    snprintf(base, sizeof base, "%s-%04d-%02d-%02d-%02d%02d%02d", kind, tm.tm_year + 1900,
+             tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+    int error = sibling("save-backups", dir, sizeof dir) ? ENAMETOOLONG :
+                copy_save_to_folder(source, dir, base);
+    /* Two backups in the same second get -2, -3, ... */
+    const size_t base_len = strlen(base);
+    for (int i = 2; error == EEXIST && i < 100; i++) {
+        snprintf(base + base_len, sizeof base - base_len, "-%d", i);
+        lseek(source, 0, SEEK_SET);
+        error = copy_save_to_folder(source, dir, base);
+    }
+    close(source);
+    if (error) {
+        fprintf(stderr, "[osrt] save: %s backup failed (%s)\n", kind, strerror(error));
+        return -1;
+    }
+    fprintf(stderr, "[osrt] save: %s backup %s\n", kind, base);
+    if (!strcmp(kind, "auto"))
+        prune_backups(dir, "auto-", AUTO_KEEP);
+    if (name)
+        snprintf(name, len, "%s", base);
+    return 0;
+}
+
+/* The automatic backup before the game overwrites its save: at most one
+ * every AUTO_GAP_S seconds, the last AUTO_KEEP kept. OSRT_SAVE_BACKUPS=0
+ * turns them off. Caller holds io_lock. */
+static void auto_backup_locked(void)
+{
+    static time_t last;
+    const char *v = getenv("OSRT_SAVE_BACKUPS");
+    if (v && v[0] == '0')
+        return;
+    time_t now = time(NULL);
+    if (last && now - last < AUTO_GAP_S)
+        return;
+    if (!backup_locked("auto", NULL, 0))
+        last = now;
+}
+
+/* Select + L1 + R1 in dcrt's video.c calls this (a weak reference there). */
+int savemgr_backup(const char *kind, char *name, size_t len)
+{
+    pthread_mutex_lock(&io_lock);
+    int r = save_root >= 0 ? backup_locked(kind, name, len) : -1;
+    pthread_mutex_unlock(&io_lock);
+    return r;
+}
+
+/* Finds OS2SAVEFILE00.DAT in dir or up to two folders down (a backup
+ * folder, or PCSE00899/ inside savegames/). Counts every match. */
+static void find_import(const char *dir, int depth, char *found, size_t len, int *count)
+{
+    char path[PATH_MAX];
+    struct stat info;
+    if ((size_t)snprintf(path, sizeof path, "%s/%s", dir, save_name) < sizeof path &&
+        !lstat(path, &info) && S_ISREG(info.st_mode)) {
+        if (!(*count)++)
+            snprintf(found, len, "%s", path);
+    }
+    if (depth >= 2)
+        return;
+    DIR *d = opendir(dir);
+    if (!d)
+        return;
+    for (struct dirent *e; (e = readdir(d));) {
+        if (e->d_name[0] == '.')
+            continue;
+        if ((size_t)snprintf(path, sizeof path, "%s/%s", dir, e->d_name) >= sizeof path ||
+            lstat(path, &info) || !S_ISDIR(info.st_mode))
+            continue;
+        find_import(path, depth + 1, found, len, count);
+    }
+    closedir(d);
+}
+
+/* At startup: a save in save-import/ replaces the current one, which is
+ * backed up first. The imported file then moves into save-backups/ so the
+ * import happens once. Caller holds io_lock with save_root open. */
+static void import_locked(void)
+{
+    char dir[PATH_MAX], found[PATH_MAX] = "";
+    int count = 0;
+    if (sibling("save-import", dir, sizeof dir))
+        return;
+    mkdir(dir, 0755);
+    find_import(dir, 0, found, sizeof found, &count);
+    if (!count)
+        return;
+    if (count > 1) {
+        fprintf(stderr, "[osrt] save: save-import holds %d saves, left as is\n", count);
+        return;
+    }
+    int source = open(found, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    struct stat info;
+    if (source < 0 || fstat(source, &info) || !save_size_ok(info.st_size)) {
+        fprintf(stderr, "[osrt] save: %s is not an Odin Sphere save (%lld bytes), left as is\n",
+                found, source < 0 ? -1LL : (long long)info.st_size);
+        if (source >= 0)
+            close(source);
+        return;
+    }
+    char before[96] = "";
+    backup_locked("before-import", before, sizeof before);
+    int error = publish_save(source, info.st_size);
+    close(source);
+    if (error) {
+        fprintf(stderr, "[osrt] save: import of %s failed (%s)\n", found, strerror(error));
+        return;
+    }
+    char backups[PATH_MAX], kept[PATH_MAX + 128];
+    time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    if (!sibling("save-backups", backups, sizeof backups)) {
+        mkdir(backups, 0755);
+        snprintf(kept, sizeof kept, "%s/imported-%04d-%02d-%02d-%02d%02d%02d", backups,
+                 tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+        if (!mkdir(kept, 0755)) {
+            strcat(kept, "/");
+            strcat(kept, save_name);
+            if (rename(found, kept))
+                unlink(found);
+        } else {
+            unlink(found);
+        }
+    }
+    fprintf(stderr, "[osrt] save: imported %s%s%s\n", found,
+            *before ? "; the old save is in save-backups/" : "", before);
 }
 
 int osrt_io_save_info(uint32_t *size_kb, uint16_t date[6])
@@ -259,6 +503,7 @@ int osrt_io_save_startup_file(const char *path, const void *data, uint32_t size,
     }
     if (save_root >= 0 && updated.st_size >= SAVE_COMPLETE &&
         !(offset == 0 && size == SAVE_FIRST_CHUNK)) {
+        auto_backup_locked();
         error = publish_save(fd, updated.st_size);
         if (error)
             goto done;
