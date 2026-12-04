@@ -699,18 +699,62 @@ typedef struct {
 
 _Static_assert(sizeof(CtrlSample) == 0x20, "Vita controller sample ABI");
 
+/* Vita input is sampled at 60 Hz and buffered: a read returns at once when a
+ * sample arrived since the reader's last one, and waits only when none did.
+ * Samples sit on one absolute 60 Hz grid shared by all readers, and up to
+ * OSRT_INPUT_BACKLOG (default 4) unread ones are kept, so a frame that ran
+ * long, and a game that catches up with several logic steps that each read
+ * input, does not wait a further 16.7 ms per read. Odin Sphere reads the
+ * controller several times per frame, so the old pacing (one sample 16.7 ms
+ * after the last read) held it near 20 fps. OSRT_INPUT_BACKLOG=0 restores it. */
+#define INPUT_PERIOD_US 16667u
+static int input_backlog(void)
+{
+    static int value = -1;
+    if (value < 0) {
+        const char *e = getenv("OSRT_INPUT_BACKLOG");
+        value = e ? atoi(e) : 4;
+        if (value < 0)
+            value = 0;
+    }
+    return value;
+}
+
+/* Returns the time to wait until (0: none) and advances *consumed. */
+static uint64_t input_sample_slot(uint64_t *consumed, uint64_t now)
+{
+    uint64_t index = now / INPUT_PERIOD_US;
+    uint64_t backlog = (uint64_t)input_backlog();
+    if (!*consumed || *consumed + backlog < index)
+        *consumed = index - (backlog ? 1 : 0);
+    if (*consumed < index) {
+        ++*consumed;
+        return 0;
+    }
+    *consumed = index + 1;
+    return (index + 1) * INPUT_PERIOD_US;
+}
+
 static int ctrl_read_positive(int port, CtrlSample *output, int count)
 {
     if (port != 0 || !output || count < 1 || count > 64)
         return (int32_t)0x80340001u;
     /* ReadBuffer waits for a fresh sample, unlike PeekBuffer. */
-    static _Thread_local uint64_t next_sample;
+    static _Thread_local uint64_t next_sample, consumed;
     uint64_t now = kernel_get_process_time_wide();
-    if (now && now < next_sample) {
-        sleep_until_us(next_sample);
-        now = kernel_get_process_time_wide();
+    if (input_backlog()) {
+        uint64_t until = now ? input_sample_slot(&consumed, now) : 0;
+        if (until) {
+            sleep_until_us(until);
+            now = kernel_get_process_time_wide();
+        }
+    } else {
+        if (now && now < next_sample) {
+            sleep_until_us(next_sample);
+            now = kernel_get_process_time_wide();
+        }
+        next_sample = now + 16667u;
     }
-    next_sample = now + 16667u;
     output[0] = (CtrlSample){.timestamp = now, .lx = 128, .ly = 128, .rx = 128, .ry = 128};
 #ifdef OSRT_DCRT_GXM
     if (osrt_dcrt_gxm_selected()) {
@@ -770,11 +814,17 @@ static int32_t touch_read(uint32_t port, TouchSample *output, uint32_t count)
     if (port >= 2 || !output || !count)
         return (int32_t)0x80350001u;
 
-    /* Schedule one neutral report per read at the Vita panel's 60 Hz cadence. */
+    /* One neutral report per sample of the Vita panel's 60 Hz cadence. */
+    static uint64_t touch_consumed[2];
     pthread_mutex_lock(&touch_read_lock);
     uint64_t now = kernel_get_process_time_wide();
-    uint64_t sample_at = touch_next_sample[port] > now ? touch_next_sample[port] : now;
-    touch_next_sample[port] = sample_at + 16667u;
+    uint64_t sample_at;
+    if (input_backlog()) {
+        sample_at = input_sample_slot(&touch_consumed[port], now);
+    } else {
+        sample_at = touch_next_sample[port] > now ? touch_next_sample[port] : now;
+        touch_next_sample[port] = sample_at + 16667u;
+    }
     pthread_mutex_unlock(&touch_read_lock);
 
     if (sample_at > now)
