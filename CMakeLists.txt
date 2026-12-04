@@ -71,8 +71,9 @@ if(OSRT_ETC2_ENCODER)
     target_compile_features(etcpak_lite PRIVATE cxx_std_17)
     target_compile_options(etcpak_lite PRIVATE -O3)
     target_include_directories(etcpak_lite PUBLIC "${ETCPAK_DIR}")
-    # One encoder binary: the first-exit capture encoder (etc2comp) and the
-    # pre-launch build from the game archives (--from-game, etcpak).
+    # One encoder binary: the first-exit capture encoder and the pre-launch
+    # build from the game archives (--from-game), both with etcpak; etc2comp
+    # is kept for --from-game --bench comparisons.
     add_executable(osrt-etc2-build tools/osrt-etc2-build.cpp tools/osrt-etc2-prebuild.cpp src/etc2_cache.cpp)
     target_compile_features(osrt-etc2-build PRIVATE cxx_std_20)
     target_include_directories(osrt-etc2-build PRIVATE src

@@ -2,9 +2,6 @@
 // Adapted from dcrt's offline and first-exit RGBA-to-ETC2 encoder.
 #include "etc2_cache.h"
 
-#include <Etc.h>
-#include <EtcErrorMetric.h>
-
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -14,6 +11,8 @@
 
 namespace fs = std::filesystem;
 using namespace dcgxm;
+
+std::vector<uint8_t> etc2_encode_fast(const uint8_t *rgba, uint32_t w, uint32_t h, bool alpha);
 
 static bool encode(const fs::directory_entry &entry, const fs::path &dir, bool consume) {
     const auto stem = entry.path().stem().string();
@@ -35,25 +34,20 @@ static bool encode(const fs::directory_entry &entry, const fs::path &dir, bool c
         return false;
 
     bool alpha = false;
-    std::vector<float> pixels(rgba.size());
-    for (size_t i = 0; i < rgba.size(); ++i) {
-        pixels[i] = rgba[i] / 255.0f;
-        if (i % 4 == 3 && rgba[i] != 255)
+    for (size_t i = 3; i < rgba.size(); i += 4)
+        if (rgba[i] != 255) {
             alpha = true;
-    }
-    Etc::Image image(pixels.data(), w, h, Etc::RGBA);
-    const unsigned jobs = consume ? 1 : 4;
-    image.Encode(alpha ? Etc::Image::Format::RGBA8 : Etc::Image::Format::RGB8,
-        Etc::RGBA, 10.0f, jobs, jobs);
-    const std::unique_ptr<uint8_t[]> blocks(image.GetEncodingBits());
-    const uint32_t bytes = image.GetEncodingBitsBytes();
-    if (!blocks || bytes != (w / 4) * (h / 4) * (alpha ? 16u : 8u))
+            break;
+        }
+    const std::vector<uint8_t> blocks = etc2_encode_fast(rgba.data(), w, h, alpha);
+    const uint32_t bytes = static_cast<uint32_t>(blocks.size());
+    if (bytes != (w / 4) * (h / 4) * (alpha ? 16u : 8u))
         return false;
 
     const Etc2Header header = {{'D','C','R','T','E','T','C','2'}, 1, sw, sh, w, h, 1,
-        alpha ? etc2_rgba8 : etc2_rgb8, bytes, key, etc2_checksum(blocks.get(), bytes)};
+        alpha ? etc2_rgba8 : etc2_rgb8, bytes, key, etc2_checksum(blocks.data(), bytes)};
     const auto output = (dir / (stem + ".etc2")).string();
-    if (!etc2_write_file(output, &header, sizeof header, blocks.get(), bytes))
+    if (!etc2_write_file(output, &header, sizeof header, blocks.data(), bytes))
         return false;
     if (consume && !fs::remove(entry.path()))
         return false;

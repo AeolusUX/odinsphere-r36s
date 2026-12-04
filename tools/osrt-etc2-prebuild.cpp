@@ -253,6 +253,14 @@ static std::vector<uint8_t> encode(Encoder enc, const std::vector<uint32_t> &rgb
     return std::vector<uint8_t>(bits.get(), bits.get() + image.GetEncodingBitsBytes());
 }
 
+// The first-exit encoder (osrt-etc2-build --consume) uses this too: etcpak,
+// so a few run-time textures encode in about a second instead of minutes.
+std::vector<uint8_t> etc2_encode_fast(const uint8_t *rgba, uint32_t w, uint32_t h, bool alpha) {
+    std::vector<uint32_t> px(size_t(w) * h);
+    std::memcpy(px.data(), rgba, px.size() * 4);
+    return encode(Encoder::etcpak, px, w, h, alpha, 1);
+}
+
 // PSNR over RGB (and alpha when present), decoding with etcpak's decoder.
 static double psnr(const std::vector<uint8_t> &blocks, const std::vector<uint32_t> &rgba, uint32_t w, uint32_t h, bool alpha) {
     std::vector<uint32_t> dec(size_t(w) * h);
