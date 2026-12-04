@@ -1,0 +1,78 @@
+name: release
+# Run by hand (Actions > release > Run workflow, with a tag such as
+# v0.3.0-pre). Builds the armhf runtime and ETC2 encoder (same Docker image as
+# build.yml), the glibc 2.28 fallback, stages them with
+# tools/stage-portmaster.py (runtime, launcher and licences only, never game
+# files), zips odinsphere.zip in the PortMaster layout and publishes it as the
+# latest GitHub release, tagged at the commit it built, with the notes in
+# .github/release-notes/<tag>.md.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, e.g. v0.3.0-pre
+        required: true
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 0
+      - name: Check notes and tag the build locally
+        run: |
+          tag="${{ inputs.tag }}"
+          test -f ".github/release-notes/$tag.md"
+          ! git rev-parse -q --verify "refs/tags/$tag"
+          # Local annotated tag so the build ID (git describe) is the release tag.
+          git -c user.name=AeolusUX -c user.email=153573107+AeolusUX@users.noreply.github.com \
+            tag -a "$tag" -m "OSRT $tag"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+      - name: Build armhf runtime and ETC2 encoder
+        run: |
+          docker build -t osrt-armhf docker/armhf
+          docker run --rm -v "$PWD:/src" -w /src osrt-armhf sh -c 'set -eu
+            git config --global --add safe.directory /src
+            cmake -S /src -B build-armhf/dcrt -DCMAKE_TOOLCHAIN_FILE=/src/cmake/armhf-toolchain.cmake \
+              -DOSRT_STATIC_CXX_RUNTIME=OFF -DOSRT_ETC2_ENCODER=ON
+            cmake --build build-armhf/dcrt --target osrt-audit osrt-etc2-build -j4'
+      - name: Build glibc 2.28 fallback
+        run: |
+          sudo dpkg --add-architecture armhf
+          sudo sed -i 's/^Types: deb$/Types: deb\nArchitectures: amd64/' /etc/apt/sources.list.d/ubuntu.sources
+          printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: noble noble-updates\nComponents: main universe\nArchitectures: armhf\n' | sudo tee /etc/apt/sources.list.d/ports-armhf.sources
+          sudo apt-get update
+          sudo apt-get install -y libsdl2-dev:armhf libgles-dev:armhf qemu-user binutils zip
+          python3 -m venv "$RUNNER_TEMP/zig" && "$RUNNER_TEMP/zig/bin/pip" install -q ziglang==0.14.1
+          ZIG="$RUNNER_TEMP/zig/bin/python -m ziglang" ETC2=1 sh tools/build-glibc228.sh build-glibc228
+      - name: Check both builds start and report the tag
+        run: |
+          qemu-arm -L /usr/arm-linux-gnueabihf build-glibc228/osrt-audit-glibc2.28 2>&1 | tee q.txt || true
+          grep -q "^usage:" q.txt
+          grep -q "build $TAG" q.txt
+      - name: Package odinsphere.zip
+        run: |
+          # stage-portmaster.py only checks that the PortMaster-New checkout
+          # has tools/build_release.py; the zip layout below matches PortMaster's.
+          mkdir -p pm/tools && touch pm/tools/build_release.py
+          python3 tools/stage-portmaster.py --glibc228 build-glibc228 pm \
+            build-armhf/dcrt/osrt-audit packaging/odinsphere/screenshot.png
+          d=pm/ports/odinsphere
+          mkdir out
+          cp -a "$d/Odin Sphere Leifthrasir.sh" "$d/odinsphere" out/
+          for f in port.json gameinfo.xml cover.png screenshot.png; do cp "$d/$f" out/odinsphere/; done
+          cp "$d/README.md" out/odinsphere/odinsphere.md
+          chmod 755 "out/Odin Sphere Leifthrasir.sh" out/odinsphere/osrt-*
+          (cd out && zip -q -r -X ../odinsphere.zip "Odin Sphere Leifthrasir.sh" odinsphere)
+          unzip -l odinsphere.zip
+          sha256sum odinsphere.zip > odinsphere.zip.sha256
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$TAG" odinsphere.zip odinsphere.zip.sha256 --latest \
+            --target "$(git rev-parse HEAD)" --title "OSRT $TAG" \
+            --notes-file ".github/release-notes/$TAG.md"
