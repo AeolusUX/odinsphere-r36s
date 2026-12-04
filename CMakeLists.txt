@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.16)
 project(osrt LANGUAGES C)
 
+# As in dcrt: an unoptimised build is several times slower on the handheld.
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm|armv7.*|armhf)$")
     set(OSRT_DCRT_GXM_DEFAULT ON)
 else()
@@ -30,8 +35,16 @@ if(OSRT_DCRT_GXM)
     target_link_libraries(osrt_elf PRIVATE osrt_dcrt_gxm)
 endif()
 
-add_executable(osrt-audit tools/osrt-audit.c)
+add_executable(osrt-audit tools/osrt-audit.c src/ui_text.c)
 target_link_libraries(osrt-audit PRIVATE osrt_elf)
+# The build's git commit, printed at startup for bug reports (as in dcrt).
+execute_process(COMMAND git describe --always --dirty --abbrev=7
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" OUTPUT_VARIABLE OSRT_GIT
+    OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(NOT OSRT_GIT)
+    set(OSRT_GIT unknown)
+endif()
+target_compile_definitions(osrt-audit PRIVATE "OSRT_VERSION=\"${OSRT_GIT}\"")
 if(OSRT_DCRT_GXM)
     target_sources(osrt-audit PRIVATE src/cache_notice.c)
     target_include_directories(osrt-audit PRIVATE "${OSRT_DCRT_DIR}/src")

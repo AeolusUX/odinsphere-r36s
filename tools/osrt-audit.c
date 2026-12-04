@@ -16,6 +16,62 @@
 int osrt_cache_notice(void);
 #endif
 
+#ifndef OSRT_VERSION
+#define OSRT_VERSION "unknown"
+#endif
+
+/* settings.txt in the current (port) folder, adapted from dcrt's main.c
+ * (GPL-3.0-or-later): each line key=value, # starts a comment. The keys map
+ * to the DCRT_* variables of the dcrt renderer and audio, which win when
+ * already set. A missing file is created with the defaults. */
+static void load_settings(void)
+{
+    FILE *f = fopen("settings.txt", "r");
+    if (!f) {
+        f = fopen("settings.txt", "w");
+        if (f) {
+            fputs("# performance=1: lower render resolution, faster (default)\n"
+                  "# performance=0: sharper, slower\n"
+                  "performance=1\n", f);
+            fclose(f);
+        }
+        return;
+    }
+    static const struct { const char *key, *env; } map[] = {
+        {"performance", "DCRT_PERFORMANCE"}, {"egl_check", "DCRT_EGL_CHECK"},
+        {"trace_input", "DCRT_TRACE_INPUT"}, {"audio_buffer", "DCRT_AUDIO_SAMPLES"},
+    };
+    char line[256];
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        char *eq = strchr(line, '=');
+        if (line[0] == '#' || !eq)
+            continue;
+        *eq = 0;
+        const char *v = eq + 1;
+        if (!*v)
+            continue;
+        fprintf(stderr, "[osrt] settings: %s=%s\n", line, v);
+        if (!strcmp(line, "audio_dump")) {
+            if (v[0] == '1')
+                setenv("DCRT_AUDIO_DUMP", "audio.wav", 0);
+            continue;
+        }
+        for (size_t i = 0; i < sizeof map / sizeof map[0]; i++) {
+            if (strcmp(line, map[i].key))
+                continue;
+            /* Flags are only set when on: an empty variable counts as set. */
+            if (!strcmp(map[i].key, "trace_input") || !strcmp(map[i].key, "egl_check")) {
+                if (v[0] == '1')
+                    setenv(map[i].env, "1", 0);
+            } else {
+                setenv(map[i].env, v, 0);
+            }
+        }
+    }
+    fclose(f);
+}
+
 #define PT_LOAD 1u
 #define PT_SCE_RELA 0x60000000u
 
@@ -683,12 +739,38 @@ static int module_start_probe(const char *const *paths, size_t count,
     return enter_main && start_result != 0;
 }
 
+/* --run <eboot.bin>: the executable and the five user modules from the
+ * sce_module folder beside it, started as --boot-trace does. */
+static int run_game(const char *eboot)
+{
+    static const char *const names[] = {"libc", "libface", "libfios2", "libsmart", "libult"};
+    enum { COUNT = sizeof(names) / sizeof(names[0]) };
+    static char storage[COUNT][4096];
+    const char *paths[COUNT + 1] = {eboot};
+    const char *slash = strrchr(eboot, '/');
+    const int dir_len = slash ? (int)(slash - eboot) : 1;
+    const char *dir = slash ? eboot : ".";
+    for (size_t i = 0; i < COUNT; i++) {
+        if ((size_t)snprintf(storage[i], sizeof(storage[i]), "%.*s/sce_module/%s.suprx",
+                             dir_len, dir, names[i]) >= sizeof(storage[i])) {
+            fprintf(stderr, "path too long: %s\n", eboot);
+            return 2;
+        }
+        paths[i + 1] = storage[i];
+    }
+    load_settings();
+    return module_start_probe(paths, COUNT + 1, 1, 1, 1);
+}
+
 int main(int argc, char **argv)
 {
 #ifdef OSRT_DCRT_GXM
     if (argc == 2 && strcmp(argv[1], "--cache-progress") == 0)
         return osrt_cache_notice();
 #endif
+    fprintf(stderr, "[osrt] build %s\n", OSRT_VERSION);
+    if (argc == 3 && strcmp(argv[1], "--run") == 0)
+        return run_game(argv[2]);
     if (argc >= 4 && strcmp(argv[1], "--boot-trace") == 0)
         return module_start_probe((const char *const *)&argv[2],
                                   (size_t)(argc - 2), 1, 1, 1);
@@ -729,7 +811,8 @@ int main(int argc, char **argv)
                        (argc == 2 ? argv[1] : NULL);
     if (!path) {
         fprintf(stderr,
-                "usage: %s [--map|--imports|--import-entries|--exports|"
+                "usage: %s --run <eboot.bin>   (modules from sce_module/ beside it)\n"
+                "       %s [--map|--imports|--import-entries|--exports|"
                 "--stub-bytes|"
                 "--bind-probe|--bind-libc-probe] <decrypted-eboot.bin>\n"
                 "       %s --module-set <eboot.bin> <module.suprx> [...]\n"
@@ -741,7 +824,7 @@ int main(int argc, char **argv)
                 "<module.suprx> [...]\n"
                 "       %s --boot-trace <eboot.bin> <libc.suprx> [module.suprx ...]\n"
                 "       %s --module-bind-probe <decrypted-eboot.bin> "
-                "<module.suprx>\n", argv[0], argv[0], argv[0], argv[0],
+                "<module.suprx>\n", argv[0], argv[0], argv[0], argv[0], argv[0],
                 argv[0], argv[0], argv[0]);
         return 2;
     }

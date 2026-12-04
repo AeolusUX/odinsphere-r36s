@@ -695,6 +695,35 @@ static void pump(void)
         s.ly = axis8(p_SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_LEFTY));
         s.rx = axis8(p_SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_RIGHTX));
         s.ry = axis8(p_SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_RIGHTY));
+
+        /* R2 held: the face buttons steer the right stick instead of being
+         * sent as buttons. Diamond layout: top = up, bottom = down, left =
+         * left, right = right; on the Nintendo-style labels the code already
+         * maps, that is X = up, B = down, Y = left, A = right.
+         * L2 held: the D-pad steers the left stick instead of being sent as
+         * buttons. The two work independently, so both can be held at once.
+         * With no button of the group pressed the physical stick is left
+         * alone. */
+        const int r2 = p_SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 16000;
+        const int l2 = p_SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 16000;
+        if (r2) {
+            int dx = ((b & B_CIRCLE) ? 1 : 0) - ((b & B_SQUARE) ? 1 : 0);
+            int dy = ((b & B_CROSS) ? 1 : 0) - ((b & B_TRIANGLE) ? 1 : 0);
+            if (dx || dy) {
+                s.rx = dx < 0 ? 0 : dx > 0 ? 255 : 128;
+                s.ry = dy < 0 ? 0 : dy > 0 ? 255 : 128;
+            }
+            b &= ~(uint32_t)(B_CIRCLE | B_CROSS | B_TRIANGLE | B_SQUARE);
+        }
+        if (l2) {
+            int dx = ((b & B_RIGHT) ? 1 : 0) - ((b & B_LEFT) ? 1 : 0);
+            int dy = ((b & B_DOWN) ? 1 : 0) - ((b & B_UP) ? 1 : 0);
+            if (dx || dy) {
+                s.lx = dx < 0 ? 0 : dx > 0 ? 255 : 128;
+                s.ly = dy < 0 ? 0 : dy > 0 ? 255 : 128;
+            }
+            b &= ~(uint32_t)(B_UP | B_DOWN | B_LEFT | B_RIGHT);
+        }
     }
     const Uint8 *k = p_SDL_GetKeyboardState(NULL);
     if (k) {
