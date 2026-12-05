@@ -122,6 +122,45 @@ static int g_gl_depth;
 static uint32_t g_tex_w, g_tex_h;
 static VideoPad g_state = {0, 128, 128, 128, 128};
 
+/* Present thread (DCRT_PRESENT_THREAD=0 turns it off). Showing a frame waits
+ * for the GPU and the display's vertical blank, which held the game's render
+ * thread for about 14 ms a frame. A second context, sharing the textures, owns
+ * the window on its own thread and shows each frame while the game goes on
+ * with the next one. The game's context is then made current without a
+ * window surface (EGL_KHR_surfaceless_context); it only draws into
+ * framebuffer objects. At most one frame waits to be shown. Each frame is
+ * first copied on the GPU into one of two textures of the present thread, so
+ * the game can draw into its own surface again at once. */
+static int g_pt;
+static void *g_egl_dpy, *g_egl_ctx;
+static SDL_GLContext g_ctx2;
+static unsigned (*p_eglMakeCurrent)(void *, void *, void *, void *);
+static void *(GL_APIENTRY *p_glFenceSync)(GLenum, GLbitfield);
+static void (GL_APIENTRY *p_glWaitSync)(void *, GLbitfield, uint64_t);
+static void (GL_APIENTRY *p_glDeleteSync)(void *);
+static void (GL_APIENTRY *p_glFlush)(void);
+static void (GL_APIENTRY *p_glFinish)(void);
+static void (GL_APIENTRY *p_glGenFramebuffers)(GLsizei, GLuint *);
+static void (GL_APIENTRY *p_glFramebufferTexture2D)(GLenum, GLenum, GLenum, GLuint, GLint);
+static void (GL_APIENTRY *p_glBlitFramebuffer)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum);
+static void (GL_APIENTRY *p_glGetTexLevelParameteriv)(GLenum, GLint, GLenum, GLint *);
+static GLuint g_pt_fbo[2], g_pt_tex[2];
+static GLint g_pt_w[2], g_pt_h[2];
+static int g_pt_next;
+enum { JOB_TEXTURE = 1, JOB_PIXELS, JOB_REFRESH };
+struct PresentJob {
+    int kind;
+    GLuint tex;
+    uint32_t width, height, pitch, format;
+    const void *base;
+    void *fence;
+};
+static pthread_mutex_t g_pt_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_pt_cv = PTHREAD_COND_INITIALIZER;
+static struct PresentJob g_job;   /* waiting, kind 0 when none */
+static struct PresentJob g_shown; /* being shown, kind 0 when none */
+static void present_thread_start(void);
+
 static int load_sdl(void)
 {
     const char *names[] = {"libSDL2-2.0.so.0", "libSDL2.so", NULL};
@@ -425,6 +464,7 @@ int video_init(void)
             (const char *)p_glGetString(GL_VERSION));
     fprintf(stderr, "[dcrt] video: renderer %s\n", (const char *)p_glGetString(GL_RENDERER));
     open_controller();
+    present_thread_start();
     p_SDL_GL_MakeCurrent(g_window, NULL);
     g_active = 1;
     pthread_mutex_unlock(&g_lock);
@@ -451,6 +491,15 @@ int video_gl_acquire(void)
     if (!g_active)
         return -1;
     pthread_mutex_lock(&g_gl_mutex);
+    if (g_pt) {
+        if (g_gl_depth++ == 0 && !p_eglMakeCurrent(g_egl_dpy, NULL, NULL, g_egl_ctx)) {
+            fprintf(stderr, "[dcrt] video: MakeCurrent without a surface failed\n");
+            g_gl_depth--;
+            pthread_mutex_unlock(&g_gl_mutex);
+            return -1;
+        }
+        return 0;
+    }
     if (g_gl_depth++ == 0 && p_SDL_GL_MakeCurrent(g_window, g_ctx)) {
         fprintf(stderr, "[dcrt] video: MakeCurrent failed: %s\n", p_SDL_GetError());
         g_gl_depth--;
@@ -462,8 +511,12 @@ int video_gl_acquire(void)
 
 void video_gl_release(void)
 {
-    if (--g_gl_depth == 0)
-        p_SDL_GL_MakeCurrent(g_window, NULL);
+    if (--g_gl_depth == 0) {
+        if (g_pt)
+            p_eglMakeCurrent(g_egl_dpy, NULL, NULL, NULL);
+        else
+            p_SDL_GL_MakeCurrent(g_window, NULL);
+    }
     pthread_mutex_unlock(&g_gl_mutex);
 }
 
@@ -888,14 +941,8 @@ static void draw_and_swap(GLuint tex, uint32_t width, uint32_t height)
         pump();
 }
 
-void video_present(const void *base, uint32_t pitch, uint32_t width,
-                   uint32_t height, uint32_t format)
+static void upload_pixels(const void *base, uint32_t pitch, uint32_t width, uint32_t height, uint32_t format)
 {
-    if (!g_active || !base || !width || !height)
-        return;
-    if (video_gl_acquire())
-        return;
-    pthread_mutex_lock(&g_lock);
     p_glActiveTexture(GL_TEXTURE0);
     p_glBindTexture(GL_TEXTURE_2D, g_tex);
     if (width != g_tex_w || height != g_tex_h) {
@@ -916,6 +963,170 @@ void video_present(const void *base, uint32_t pitch, uint32_t width,
                                   GL_UNSIGNED_BYTE, (const uint8_t *)base + 4u * pitch * y);
         }
     }
+}
+
+static void *present_main(void *arg)
+{
+    (void)arg;
+    if (p_SDL_GL_MakeCurrent(g_window, g_ctx2))
+        fprintf(stderr, "[dcrt] video: present thread MakeCurrent failed: %s\n", p_SDL_GetError());
+    const char *vs = getenv("DCRT_VSYNC");
+    p_SDL_GL_SetSwapInterval((vs && vs[0] == '0') ? 0 : 1);
+    for (;;) {
+        pthread_mutex_lock(&g_pt_lock);
+        while (!g_job.kind)
+            pthread_cond_wait(&g_pt_cv, &g_pt_lock);
+        g_shown = g_job;
+        g_job.kind = 0;
+        pthread_cond_broadcast(&g_pt_cv);
+        pthread_mutex_unlock(&g_pt_lock);
+
+        const struct PresentJob *j = &g_shown;
+        pthread_mutex_lock(&g_lock);
+        if (j->kind == JOB_TEXTURE) {
+            p_glWaitSync(j->fence, 0, 0xFFFFFFFFFFFFFFFFull);
+            p_glDeleteSync(j->fence);
+            draw_and_swap(j->tex, j->width, j->height);
+        } else if (j->kind == JOB_PIXELS) {
+            upload_pixels(j->base, j->pitch, j->width, j->height, j->format);
+            draw_and_swap(g_tex, j->width, j->height);
+        } else if (g_last_tex) {
+            draw_and_swap(g_last_tex, g_last_w, g_last_h);
+        }
+        pthread_mutex_unlock(&g_lock);
+        /* The picture is read before the game may draw into it again. */
+        p_glFinish();
+
+        pthread_mutex_lock(&g_pt_lock);
+        g_shown.kind = 0;
+        pthread_cond_broadcast(&g_pt_cv);
+        pthread_mutex_unlock(&g_pt_lock);
+    }
+    return NULL;
+}
+
+/* Hands a job to the present thread once the one before it is shown;
+ * wait: until this one is shown too. */
+static void present_submit(const struct PresentJob *job, int wait)
+{
+    pthread_mutex_lock(&g_pt_lock);
+    while (g_job.kind || g_shown.kind)
+        pthread_cond_wait(&g_pt_cv, &g_pt_lock);
+    g_job = *job;
+    pthread_cond_broadcast(&g_pt_cv);
+    while (wait && (g_job.kind || g_shown.kind))
+        pthread_cond_wait(&g_pt_cv, &g_pt_lock);
+    pthread_mutex_unlock(&g_pt_lock);
+}
+
+/* Copies tex into the next present texture (game context, current).
+ * Returns that texture, or 0. */
+static GLuint present_copy(GLuint tex)
+{
+    GLint w = 0, h = 0;
+    p_glBindTexture(GL_TEXTURE_2D, tex);
+    p_glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, 0x1000 /* GL_TEXTURE_WIDTH */, &w);
+    p_glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, 0x1001 /* GL_TEXTURE_HEIGHT */, &h);
+    if (w <= 0 || h <= 0)
+        return 0;
+    const int i = g_pt_next;
+    g_pt_next ^= 1;
+    if (!g_pt_fbo[0])
+        p_glGenFramebuffers(2, g_pt_fbo);
+    if (!g_pt_tex[i])
+        p_glGenTextures(1, &g_pt_tex[i]);
+    if (w != g_pt_w[i] || h != g_pt_h[i]) {
+        p_glBindTexture(GL_TEXTURE_2D, g_pt_tex[i]);
+        p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        g_pt_w[i] = w;
+        g_pt_h[i] = h;
+    }
+    p_glBindFramebuffer(0x8CA8 /* GL_READ_FRAMEBUFFER */, g_pt_fbo[0]);
+    p_glFramebufferTexture2D(0x8CA8, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+    p_glBindFramebuffer(0x8CA9 /* GL_DRAW_FRAMEBUFFER */, g_pt_fbo[1]);
+    p_glFramebufferTexture2D(0x8CA9, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_pt_tex[i], 0);
+    p_glDisable(GL_SCISSOR_TEST);
+    p_glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    p_glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    p_glFramebufferTexture2D(0x8CA8, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+    p_glFramebufferTexture2D(0x8CA9, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+    p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    return g_pt_tex[i];
+}
+
+static void present_thread_start(void)
+{
+    const char *e = getenv("DCRT_PRESENT_THREAD");
+    if ((e && e[0] == '0') || !g_gles3)
+        return;
+    const char *lib = getenv("SDL_VIDEO_EGL_DRIVER");
+    void *egl = dlopen(lib ? lib : "libEGL.so.1", RTLD_NOW | RTLD_NOLOAD);
+    if (!egl)
+        egl = dlopen(lib ? lib : "libEGL.so.1", RTLD_NOW);
+    void *(*get_display)(void) = egl ? (void *(*)(void))dlsym(egl, "eglGetCurrentDisplay") : NULL;
+    void *(*get_context)(void) = egl ? (void *(*)(void))dlsym(egl, "eglGetCurrentContext") : NULL;
+    const char *(*query)(void *, int) = egl ? (const char *(*)(void *, int))dlsym(egl, "eglQueryString") : NULL;
+    p_eglMakeCurrent = egl ? (unsigned (*)(void *, void *, void *, void *))dlsym(egl, "eglMakeCurrent") : NULL;
+    p_glFenceSync = (void *(GL_APIENTRY *)(GLenum, GLbitfield))p_SDL_GL_GetProcAddress("glFenceSync");
+    p_glWaitSync = (void (GL_APIENTRY *)(void *, GLbitfield, uint64_t))p_SDL_GL_GetProcAddress("glWaitSync");
+    p_glDeleteSync = (void (GL_APIENTRY *)(void *))p_SDL_GL_GetProcAddress("glDeleteSync");
+    p_glFlush = (void (GL_APIENTRY *)(void))p_SDL_GL_GetProcAddress("glFlush");
+    p_glFinish = (void (GL_APIENTRY *)(void))p_SDL_GL_GetProcAddress("glFinish");
+    p_glGenFramebuffers = (void (GL_APIENTRY *)(GLsizei, GLuint *))p_SDL_GL_GetProcAddress("glGenFramebuffers");
+    p_glFramebufferTexture2D =
+        (void (GL_APIENTRY *)(GLenum, GLenum, GLenum, GLuint, GLint))p_SDL_GL_GetProcAddress("glFramebufferTexture2D");
+    p_glBlitFramebuffer = (void (GL_APIENTRY *)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield,
+        GLenum))p_SDL_GL_GetProcAddress("glBlitFramebuffer");
+    p_glGetTexLevelParameteriv =
+        (void (GL_APIENTRY *)(GLenum, GLint, GLenum, GLint *))p_SDL_GL_GetProcAddress("glGetTexLevelParameteriv");
+    if (!get_display || !get_context || !query || !p_eglMakeCurrent || !p_glFenceSync || !p_glWaitSync ||
+        !p_glDeleteSync || !p_glFlush || !p_glFinish || !p_glGenFramebuffers || !p_glFramebufferTexture2D ||
+        !p_glBlitFramebuffer || !p_glGetTexLevelParameteriv) {
+        fprintf(stderr, "[dcrt] video: no present thread (EGL or GL functions missing)\n");
+        return;
+    }
+    g_egl_dpy = get_display();
+    g_egl_ctx = get_context();
+    const char *ext = g_egl_dpy ? query(g_egl_dpy, 0x3055 /* EGL_EXTENSIONS */) : NULL;
+    if (!g_egl_ctx || !ext || !strstr(ext, "EGL_KHR_surfaceless_context")) {
+        fprintf(stderr, "[dcrt] video: no present thread (no surfaceless contexts)\n");
+        return;
+    }
+    p_SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 1);
+    g_ctx2 = p_SDL_GL_CreateContext(g_window);
+    p_SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 0);
+    p_SDL_GL_MakeCurrent(g_window, NULL);
+    int ok = g_ctx2 != NULL && p_eglMakeCurrent(g_egl_dpy, NULL, NULL, g_egl_ctx);
+    p_eglMakeCurrent(g_egl_dpy, NULL, NULL, NULL);
+    pthread_t thread;
+    if (!ok || pthread_create(&thread, NULL, present_main, NULL)) {
+        fprintf(stderr, "[dcrt] video: no present thread (%s)\n", g_ctx2 ? "context setup failed" : p_SDL_GetError());
+        p_SDL_GL_MakeCurrent(g_window, g_ctx);
+        return;
+    }
+    pthread_detach(thread);
+    g_pt = 1;
+    fprintf(stderr, "[dcrt] video: frames are shown on their own thread\n");
+}
+
+void video_present(const void *base, uint32_t pitch, uint32_t width,
+                   uint32_t height, uint32_t format)
+{
+    if (!g_active || !base || !width || !height)
+        return;
+    if (g_pt) {
+        const struct PresentJob job = {JOB_PIXELS, 0, width, height, pitch, format, base, NULL};
+        present_submit(&job, 1);
+        return;
+    }
+    if (video_gl_acquire())
+        return;
+    pthread_mutex_lock(&g_lock);
+    upload_pixels(base, pitch, width, height, format);
     draw_and_swap(g_tex, width, height);
     pthread_mutex_unlock(&g_lock);
     video_gl_release();
@@ -925,6 +1136,15 @@ void video_present_texture(unsigned tex, uint32_t width, uint32_t height)
 {
     if (!g_active || !tex || !width || !height || video_gl_acquire())
         return;
+    if (g_pt) {
+        struct PresentJob job = {JOB_TEXTURE, present_copy(tex), width, height, 0, 0, NULL, NULL};
+        job.fence = job.tex ? p_glFenceSync(0x9117 /* GL_SYNC_GPU_COMMANDS_COMPLETE */, 0) : NULL;
+        p_glFlush();
+        video_gl_release();
+        if (job.fence)
+            present_submit(&job, 0);
+        return;
+    }
     pthread_mutex_lock(&g_lock);
     draw_and_swap(tex, width, height);
     pthread_mutex_unlock(&g_lock);
@@ -958,6 +1178,11 @@ void video_refresh_if_idle(unsigned ms)
         pthread_mutex_lock(&g_lock);
         pump();
         pthread_mutex_unlock(&g_lock);
+        return;
+    }
+    if (g_pt) {
+        const struct PresentJob job = {JOB_REFRESH, 0, 0, 0, 0, 0, NULL, NULL};
+        present_submit(&job, 1);
         return;
     }
     if (video_gl_acquire())
