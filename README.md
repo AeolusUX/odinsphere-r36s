@@ -233,6 +233,12 @@ timeout -k 3 60 env SDL_VIDEO_EGL_DRIVER=libEGL.so \
 
 This port was developed with the help of Codex, OpenAI's coding agent. I review the changes and test them on my own hardware. Bug reports are welcome, as for any other project.
 
+## Credits
+
+Development and on-device testing assisted by
+[sbc-handheld-development-skill](https://github.com/Producdevity/sbc-handheld-development-skill)
+by Producdevity.
+
 ## License
 
 GPL-3.0-or-later. See [LICENSE](LICENSE). The dcrt snapshot and its
