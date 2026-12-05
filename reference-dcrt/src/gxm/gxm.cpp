@@ -929,7 +929,13 @@ void bind_texture(GLuint unit, const SceGxmTexture &t, const Surface *current_ta
     // A colour surface the game drew earlier: sample the GL picture.
     const uint32_t tw = gxm::get_width(t), th = gxm::get_height(t);
     const SurfaceView view = find_sampled_surface(t);
-    if (view.surface && view.surface->texture && (view.surface != current_target || view.x || view.y)) {
+    // A smaller view at the current target's origin goes through the copy
+    // below as well: Odin Sphere copies the 960x544 corner of a 2048x1280
+    // target into another corner of it (book pages, the Shadow Knight).
+    // Guest memory there holds nothing, since GL drawing is not written back.
+    if (view.surface && view.surface->texture &&
+        (view.surface != current_target || view.x || view.y || tw != view.surface->width ||
+            th != view.surface->height)) {
         const Surface &s = *view.surface;
         GLuint tex = s.texture;
         // Coordinates are normalized to the texture descriptor. Copy the
