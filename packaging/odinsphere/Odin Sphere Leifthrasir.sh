@@ -53,6 +53,10 @@ $ESUDO chmod +x "$GAMEDIR/dcgl/dcgl-server" 2>/dev/null
 if [ -x "$GAMEDIR/dcgl/dcgl-server" ] && [ "${DCRT_DCGL:-auto}" != 0 ] &&
    { [ "${DCRT_DCGL:-auto}" = 1 ] || grep -q mugl /usr/lib32/libGLESv2.so.2 2>/dev/null; }; then
   export LD_LIBRARY_PATH="$GAMEDIR/dcgl${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" DCRT_GL_FORWARDER=1
+  # dcgl gives each glBufferData fresh storage, so the default buffer pool
+  # (draws bound before their data is uploaded) draws nothing; use the
+  # mapped rings, as Dragon's Crown does.
+  export DCRT_RING="${DCRT_RING:-unsync}"
   echo "graphics: dcgl (64-bit GL helper)"
 fi
 
