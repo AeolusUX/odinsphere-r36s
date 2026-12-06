@@ -1,7 +1,7 @@
 name: release
 # Run by hand (Actions > release > Run workflow, with a tag such as
 # v0.3.0-pre). Builds the armhf runtime and ETC2 encoder (same Docker image as
-# build.yml), the glibc 2.28 fallback, stages them with
+# build.yml), the glibc 2.28 fallback and the dcgl GL helper, stages them with
 # tools/stage-portmaster.py (runtime, launcher and licences only, never game
 # files), zips odinsphere.zip in the PortMaster layout and publishes it as the
 # latest GitHub release, tagged at the commit it built, with the notes in
@@ -48,6 +48,7 @@ jobs:
           sudo apt-get install -y libsdl2-dev:armhf libgles-dev:armhf qemu-user binutils zip
           python3 -m venv "$RUNNER_TEMP/zig" && "$RUNNER_TEMP/zig/bin/pip" install -q ziglang==0.14.1
           ZIG="$RUNNER_TEMP/zig/bin/python -m ziglang" ETC2=1 sh tools/build-glibc228.sh build-glibc228
+          ZIG="$RUNNER_TEMP/zig/bin/python -m ziglang" sh tools/dcgl/build.sh build-dcgl
       - name: Check both builds start and report the tag
         run: |
           qemu-arm -L /usr/arm-linux-gnueabihf build-glibc228/osrt-audit-glibc2.28 2>&1 | tee q.txt || true
@@ -58,14 +59,14 @@ jobs:
           # stage-portmaster.py only checks that the PortMaster-New checkout
           # has tools/build_release.py; the zip layout below matches PortMaster's.
           mkdir -p pm/tools && touch pm/tools/build_release.py
-          python3 tools/stage-portmaster.py --glibc228 build-glibc228 pm \
+          python3 tools/stage-portmaster.py --glibc228 build-glibc228 --dcgl build-dcgl pm \
             build-armhf/dcrt/osrt-audit packaging/odinsphere/screenshot.png
           d=pm/ports/odinsphere
           mkdir out
           cp -a "$d/Odin Sphere Leifthrasir.sh" "$d/odinsphere" out/
           for f in port.json gameinfo.xml cover.png screenshot.png; do cp "$d/$f" out/odinsphere/; done
           cp "$d/README.md" out/odinsphere/odinsphere.md
-          chmod 755 "out/Odin Sphere Leifthrasir.sh" out/odinsphere/osrt-*
+          chmod 755 "out/Odin Sphere Leifthrasir.sh" out/odinsphere/osrt-* out/odinsphere/dcgl/dcgl-server
           (cd out && zip -q -r -X ../odinsphere.zip "Odin Sphere Leifthrasir.sh" odinsphere)
           unzip -l odinsphere.zip
           sha256sum odinsphere.zip > odinsphere.zip.sha256

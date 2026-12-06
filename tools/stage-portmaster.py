@@ -33,6 +33,16 @@ def is_armhf(path):
             bool(int.from_bytes(elf[36:40], "little") & 0x400))
 
 
+def elf_kind(path):
+    if not path.is_file():
+        return None
+    with path.open("rb") as file:
+        elf = file.read(20)
+    if len(elf) < 20 or elf[:4] != b"\x7fELF":
+        return None
+    return elf[4], int.from_bytes(elf[18:20], "little")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("portmaster_new", type=Path, help="PortMaster-New checkout")
@@ -42,6 +52,9 @@ def main():
     parser.add_argument("--glibc228", type=Path, metavar="DIR",
                         help="build directory of tools/build-glibc228.sh (ETC2=1): adds the "
                              "glibc 2.28 fallback binaries the launcher picks on older firmware")
+    parser.add_argument("--dcgl", type=Path, metavar="DIR",
+                        help="output of tools/dcgl/build.sh: adds the 64-bit GL helper the "
+                             "launcher uses on muOS PowerVR devices (odinsphere/dcgl/)")
     args = parser.parse_args()
 
     root = args.portmaster_new.resolve()
@@ -73,6 +86,15 @@ def main():
             compat[name] = path
         for name in ("libcxx", "libcxxabi", "libunwind", "zlib"):
             licenses[f"LICENSE.{name}.txt"] = args.glibc228 / f"{name}-LICENSE.txt"
+    dcgl = {}
+    if args.dcgl:
+        server = args.dcgl / "dcgl-server"
+        client = args.dcgl / "libSDL2-2.0.so.0"
+        if elf_kind(server) != (2, 183):
+            parser.error(f"missing or invalid aarch64 dcgl-server: {server}")
+        if not is_armhf(client):
+            parser.error(f"missing or invalid armhf dcgl client: {client}")
+        dcgl = {"dcgl-server": server, "libSDL2-2.0.so.0": client}
     for source in licenses.values():
         if not source.is_file():
             parser.error(f"license file missing: {source}")
@@ -93,6 +115,10 @@ def main():
     shutil.copyfile(encoder, payload / "osrt-etc2-build")
     for name, source in compat.items():
         shutil.copyfile(source, payload / name)
+    if dcgl:
+        (payload / "dcgl").mkdir()
+        for name, source in dcgl.items():
+            shutil.copyfile(source, payload / "dcgl" / name)
     shutil.copyfile(args.screenshot, dest / "screenshot.png")
     shutil.copyfile(PORT / "cover.png", dest / "cover.png")
     for name, source in licenses.items():

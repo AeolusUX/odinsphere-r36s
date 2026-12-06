@@ -45,6 +45,17 @@ if ! "$GAMEDIR/osrt-audit" 2>&1 | grep -q '^usage:' && [ -x "$GAMEDIR/osrt-audit
 fi
 echo "binary: $BINARY"
 
+# muOS on PowerVR devices (A133P) has no 32-bit GPU driver, and its 32-bit
+# GL forwarder (mugl) offers only OpenGL ES 2.0. Draw through dcgl instead:
+# a 64-bit helper that runs the renderer's OpenGL ES 3.1 calls on the 64-bit
+# driver. DCRT_DCGL=1 forces it, DCRT_DCGL=0 turns it off.
+$ESUDO chmod +x "$GAMEDIR/dcgl/dcgl-server" 2>/dev/null
+if [ -x "$GAMEDIR/dcgl/dcgl-server" ] && [ "${DCRT_DCGL:-auto}" != 0 ] &&
+   { [ "${DCRT_DCGL:-auto}" = 1 ] || grep -q mugl /usr/lib32/libGLESv2.so.2 2>/dev/null; }; then
+  export LD_LIBRARY_PATH="$GAMEDIR/dcgl${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" DCRT_GL_FORWARDER=1
+  echo "graphics: dcgl (64-bit GL helper)"
+fi
+
 export SDL_GAMECONTROLLERCONFIG="$sdl_controllerconfig"
 export OSRT_SAVE_DIR="${OSRT_SAVE_DIR:-$GAMEDIR/save}"
 # The render scale comes from settings.txt (performance=1, the default,
