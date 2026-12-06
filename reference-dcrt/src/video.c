@@ -20,6 +20,8 @@
 
 #define SDL_FUNCS(X)                                                        \
     X(int, SDL_Init, (Uint32))                                              \
+    X(int, SDL_InitSubSystem, (Uint32))                                     \
+    X(void, SDL_QuitSubSystem, (Uint32))                                    \
     X(const char *, SDL_GetError, (void))                                   \
     X(const char *, SDL_GetCurrentVideoDriver, (void))                      \
     X(SDL_Window *, SDL_CreateWindow, (const char *, int, int, int, int, Uint32)) \
@@ -245,6 +247,71 @@ static const char *egl_diagnose(void)
     return alt;
 }
 
+/* muOS on TrimUI devices (PowerVR, no 32-bit GPU driver) runs 32-bit ports
+ * through "mugl", a 32-bit SDL/EGL front that starts a 64-bit GL server. The
+ * server inherits our environment, so pointing SDL_VIDEO_EGL_DRIVER at
+ * /usr/lib32 makes the 64-bit server fail ("Could not load EGL library").
+ * Detect it by a mapped library path or the libraries' own text. */
+static int file_has(const char *path, const char *needle)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return 0;
+    size_t n = strlen(needle), have = 0;
+    static char buf[65536];
+    int found = 0;
+    for (;;) {
+        size_t got = fread(buf + have, 1, sizeof(buf) - have, f);
+        if (!got)
+            break;
+        have += got;
+        if (memmem(buf, have, needle, n)) {
+            found = 1;
+            break;
+        }
+        if (have >= n - 1) {
+            memmove(buf, buf + have - (n - 1), n - 1);
+            have = n - 1;
+        }
+    }
+    fclose(f);
+    return found;
+}
+
+static int gl_forwarder(void)
+{
+    const char *f = getenv("DCRT_GL_FORWARDER");
+    if (f && *f)
+        return *f == '1';
+    FILE *m = fopen("/proc/self/maps", "r");
+    char line[512];
+    int hit = 0;
+    while (m && !hit && fgets(line, sizeof(line), m))
+        hit = strstr(line, "mugl") != NULL;
+    if (m)
+        fclose(m);
+    Dl_info di;
+    if (!hit && dladdr((void *)p_SDL_Init, &di) && di.dli_fname)
+        hit = file_has(di.dli_fname, "mugl");
+    /* The muOS EGL stub has no marker; the forwarder client is libGLESv2. */
+    if (!hit)
+        hit = file_has("/usr/lib32/libEGL.so.1", "mugl") ||
+              file_has("/usr/lib32/libGLESv2.so.2", "mugl");
+    return hit;
+}
+
+static SDL_Window *create_window(void)
+{
+    p_SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+    p_SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    p_SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
+    p_SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    p_SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
+    p_SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
+    return p_SDL_CreateWindow("Dragon's Crown", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
+                              960, 544, SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN_DESKTOP);
+}
+
 static int load_gl(void)
 {
 #define X(ret, name, args)                                                  \
@@ -348,10 +415,18 @@ int video_init(void)
      * library ("wrong ELF class") or a stub it can't use, even where a plain
      * dlopen("libEGL.so.1") works (muOS), and the window then fails. Point SDL
      * at the 32-bit set whenever it is there, as the launcher used to. */
-    if (!getenv("SDL_VIDEO_EGL_DRIVER") && access("/usr/lib32/libEGL.so.1", F_OK) == 0) {
+    int set_lib32 = 0, set_gl32 = 0;
+    int forwarder = gl_forwarder();
+    if (forwarder)
+        fprintf(stderr, "[dcrt] video: 32-bit GL forwarder (mugl) found, using SDL's own EGL lookup\n");
+    if (!forwarder && !getenv("SDL_VIDEO_EGL_DRIVER") &&
+        access("/usr/lib32/libEGL.so.1", F_OK) == 0) {
         setenv("SDL_VIDEO_EGL_DRIVER", "/usr/lib32/libEGL.so.1", 1);
-        if (!getenv("SDL_VIDEO_GL_DRIVER") && access("/usr/lib32/libGLESv2.so.2", F_OK) == 0)
+        set_lib32 = 1;
+        if (!getenv("SDL_VIDEO_GL_DRIVER") && access("/usr/lib32/libGLESv2.so.2", F_OK) == 0) {
             setenv("SDL_VIDEO_GL_DRIVER", "/usr/lib32/libGLESv2.so.2", 1);
+            set_gl32 = 1;
+        }
     }
     if (p_SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK)) {
         fprintf(stderr, "[dcrt] video: SDL_Init failed: %s\n", p_SDL_GetError());
@@ -369,15 +444,20 @@ int video_init(void)
         if (ec && *ec == '1')
             egl_diagnose();
     }
-    p_SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
-    p_SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-    p_SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
-    p_SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
-    p_SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
-    p_SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
-    g_window = p_SDL_CreateWindow("Dragon's Crown", SDL_WINDOWPOS_UNDEFINED,
-                                  SDL_WINDOWPOS_UNDEFINED, 960, 544,
-                                  SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN_DESKTOP);
+    g_window = create_window();
+    if (!g_window && set_lib32) {
+        /* A GL forwarder we did not detect (or a set of 32-bit libraries
+         * SDL can't use by path): drop our override and let SDL look the
+         * libraries up itself, on a fresh video subsystem. */
+        fprintf(stderr, "[dcrt] video: window failed (%s) with /usr/lib32 EGL, "
+                        "retrying with SDL's own EGL lookup\n", p_SDL_GetError());
+        unsetenv("SDL_VIDEO_EGL_DRIVER");
+        if (set_gl32)
+            unsetenv("SDL_VIDEO_GL_DRIVER");
+        p_SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        if (p_SDL_InitSubSystem(SDL_INIT_VIDEO) == 0)
+            g_window = create_window();
+    }
     if (!g_window) {
         /* Print why EGL failed; if the GPU library only loads by a full
          * path (a 32-bit one in /usr/lib32), point SDL at it and retry. */
@@ -1063,6 +1143,11 @@ static void present_thread_start(void)
     const char *e = getenv("DCRT_PRESENT_THREAD");
     if ((e && e[0] == '0') || !g_gles3)
         return;
+    /* A GL forwarder (mugl, dcgl) runs GL in another process; keep one context. */
+    if (gl_forwarder()) {
+        fprintf(stderr, "[dcrt] video: no present thread (GL forwarder)\n");
+        return;
+    }
     const char *lib = getenv("SDL_VIDEO_EGL_DRIVER");
     void *egl = dlopen(lib ? lib : "libEGL.so.1", RTLD_NOW | RTLD_NOLOAD);
     if (!egl)
