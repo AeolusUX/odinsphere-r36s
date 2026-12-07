@@ -382,6 +382,30 @@ static int unpack_segment(const uint8_t *file, size_t file_size,
     return 0;
 }
 
+/* Plain ELF (a decrypted eboot saved without its SCE header): the segment
+ * bytes sit uncompressed at p_offset. */
+static int copy_elf_segment(const uint8_t *file, size_t file_size,
+                            const uint8_t *ph, OsrtSegment *segment,
+                            char *error, size_t error_size, unsigned index)
+{
+    uint32_t offset = get32(ph + 4);
+    uint32_t file_bytes = get32(ph + 16);
+
+    if (!range_ok(offset, file_bytes, file_size)) {
+        set_error(error, error_size, "segment %u data is out of range", index);
+        return -1;
+    }
+    segment->bytes = malloc(file_bytes ? file_bytes : 1);
+    if (!segment->bytes) {
+        set_error(error, error_size, "out of memory for segment %u", index);
+        return -1;
+    }
+    segment->filesz = file_bytes;
+    segment->memsz = get32(ph + 20);
+    memcpy(segment->bytes, file + offset, file_bytes);
+    return 0;
+}
+
 void osrt_elf_free(OsrtElf *elf)
 {
     if (!elf)
@@ -415,7 +439,7 @@ int osrt_elf_parse_self_file(const char *path, OsrtElf *out,
     int result;
 
     if (!path || !out) {
-        set_error(error, error_size, "invalid SELF file arguments");
+        set_error(error, error_size, "invalid SELF/ELF file arguments");
         return -1;
     }
     file = fopen(path, "rb");
@@ -448,18 +472,26 @@ int osrt_elf_parse_self(const uint8_t *file, size_t file_size, OsrtElf *out,
     uint64_t elf_offset, ph_offset, segment_info_offset;
     uint16_t ph_count;
     const uint8_t *header;
+    int is_self;
 
     memset(out, 0, sizeof(*out));
-    if (file_size < 0x60 || get32(file) != SCE_MAGIC) {
-        set_error(error, error_size, "not a Vita SELF file");
+    if (file_size >= 52 && get32(file) == ELF_MAGIC) {
+        is_self = 0;
+        elf_offset = 0;
+        ph_offset = get32(file + 28);
+        segment_info_offset = 0;
+    } else if (file_size >= 0x60 && get32(file) == SCE_MAGIC) {
+        is_self = 1;
+        elf_offset = get64(file + 0x40);
+        ph_offset = get64(file + 0x48);
+        segment_info_offset = get64(file + 0x58);
+    } else {
+        set_error(error, error_size, "not a Vita SELF or ELF file");
         return -1;
     }
-    elf_offset = get64(file + 0x40);
-    ph_offset = get64(file + 0x48);
-    segment_info_offset = get64(file + 0x58);
     if (!range_ok(elf_offset, 52, file_size) ||
         !range_ok(ph_offset, 32, file_size) ||
-        !range_ok(segment_info_offset, 32, file_size)) {
+        (is_self && !range_ok(segment_info_offset, 32, file_size))) {
         set_error(error, error_size, "SELF header offsets are out of range");
         return -1;
     }
@@ -474,7 +506,8 @@ int osrt_elf_parse_self(const uint8_t *file, size_t file_size, OsrtElf *out,
     ph_count = get16(header + 44);
     if (out->type != 0xfe04 || ph_count == 0 || ph_count > 8 ||
         !range_ok(ph_offset, (uint64_t)ph_count * 32, file_size) ||
-        !range_ok(segment_info_offset, (uint64_t)ph_count * 32, file_size)) {
+        (is_self && !range_ok(segment_info_offset, (uint64_t)ph_count * 32,
+                              file_size))) {
         set_error(error, error_size, "invalid relocatable Vita ELF table");
         return -1;
     }
@@ -493,9 +526,11 @@ int osrt_elf_parse_self(const uint8_t *file, size_t file_size, OsrtElf *out,
         segment->flags = get32(ph + 24);
         if (segment->type != PT_LOAD && segment->type != PT_SCE_RELA)
             continue;
-        if (unpack_segment(file, file_size,
-                           segment_info_offset + (uint64_t)i * 32, ph,
-                           segment, error, error_size, i)) {
+        if (is_self ? unpack_segment(file, file_size,
+                                     segment_info_offset + (uint64_t)i * 32,
+                                     ph, segment, error, error_size, i)
+                    : copy_elf_segment(file, file_size, ph, segment, error,
+                                       error_size, i)) {
             osrt_elf_free(out);
             return -1;
         }

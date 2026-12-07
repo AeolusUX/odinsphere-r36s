@@ -37,6 +37,8 @@ the runtime source and build instructions.
 
 Keep the decrypted `eboot.bin`, five modules in `sce_module/`, and
 the game's archives and other files together in their original layout.
+The executable and modules can be decrypted SELF files or plain ELF
+files; both load the same way.
 The runtime uses the directory containing `eboot.bin` as the read-only
 Vita `app0:` mount. Set `OSRT_APP0` if you keep the game data elsewhere.
 

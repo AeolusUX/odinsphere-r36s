@@ -18,6 +18,10 @@ jobs:
         run: |
           gcc -O1 -Wall -Werror -Iinclude -o save_backup_test tests/save_backup_test.c src/io.c
           mkdir -p "$RUNNER_TEMP/save-test" && ./save_backup_test "$RUNNER_TEMP/save-test"
+      - name: SELF and plain ELF loader test (host)
+        run: |
+          gcc -O1 -Wall -Werror -Iinclude -o elf_format_test tests/elf_format_test.c src/elf.c -lz
+          ./elf_format_test
       - name: Build armhf runtime and ETC2 encoder (Debian trixie, as in the README)
         run: |
           docker build -t osrt-armhf docker/armhf

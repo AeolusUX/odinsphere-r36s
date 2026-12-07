@@ -52,7 +52,7 @@ typedef struct {
     OsrtImportLibrary *imports;
 } OsrtElf;
 
-/* Parses an unencrypted Vita SELF in memory. The resulting segment data is
+/* Parses an unencrypted Vita SELF, or the plain ELF inside one, in memory. The resulting segment data is
  * owned by `out`; release it with osrt_elf_free(). */
 int osrt_elf_parse_self(const uint8_t *file, size_t file_size, OsrtElf *out,
                         char *error, size_t error_size);
