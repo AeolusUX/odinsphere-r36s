@@ -758,6 +758,28 @@ static int run_game(const char *eboot)
         }
         paths[i + 1] = storage[i];
     }
+    /* Explain bad game files in plain words; the launcher turns these exit
+     * codes into an on-screen message. */
+    for (size_t i = 0; i < COUNT + 1; i++) {
+        switch (osrt_elf_check_file(paths[i])) {
+        case OSRT_FILE_ENCRYPTED:
+            fprintf(stderr, "[osrt] game files: %s is still encrypted. "
+                    "Decrypt your own copy of the game first; see the README.\n",
+                    paths[i]);
+            return 3;
+        case OSRT_FILE_NOT_VITA:
+            fprintf(stderr, "[osrt] game files: %s is not a decrypted PS Vita "
+                    "program. It may be encrypted (copied straight from the "
+                    "Vita) or damaged. Decrypt your own copy of the game first; "
+                    "see the README.\n", paths[i]);
+            return 4;
+        case OSRT_FILE_UNREADABLE:
+            fprintf(stderr, "[osrt] game files: cannot read %s\n", paths[i]);
+            return 4;
+        default:
+            break;
+        }
+    }
     load_settings();
     return module_start_probe(paths, COUNT + 1, 1, 1, 1);
 }

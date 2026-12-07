@@ -119,6 +119,18 @@ pm_platform_helper "$GAMEDIR/$BINARY"
 game_status=$?
 echo "=== $BINARY exited with code $game_status ==="
 
+# 3 and 4 come from the file check before loading; log.txt names the file.
+if [ "$game_status" = 3 ] || [ "$game_status" = 4 ]; then
+  if [ "$game_status" = 3 ]; then
+    reason="Your game files are still encrypted."
+  else
+    reason="A game file is not a decrypted PS Vita program (it may still be encrypted, or damaged)."
+  fi
+  pm_show_error "$reason Decrypt your own US copy of the game (PCSE00899) and copy it into ports/odinsphere/gamedata. log.txt names the file." --title "Game files not decrypted" --type warning
+  pm_finish
+  exit 1
+fi
+
 if [ "$prepare_cache" = 1 ] && [ "$game_status" = 0 ]; then
   rm -f -- "$capture/"*.rgba.tmp.?????? "$cache/"*.etc2.tmp.??????
   if compgen -G "$capture/*.rgba" >/dev/null; then

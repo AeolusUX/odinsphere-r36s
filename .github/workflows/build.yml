@@ -21,7 +21,7 @@ jobs:
       - name: SELF and plain ELF loader test (host)
         run: |
           gcc -O1 -Wall -Werror -Iinclude -o elf_format_test tests/elf_format_test.c src/elf.c -lz
-          ./elf_format_test
+          ./elf_format_test "$RUNNER_TEMP"
       - name: Build armhf runtime and ETC2 encoder (Debian trixie, as in the README)
         run: |
           docker build -t osrt-armhf docker/armhf

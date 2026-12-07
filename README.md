@@ -101,6 +101,10 @@ are replaced.
 
 ### If something goes wrong
 
+- **"Game files not decrypted".** The launcher checks `eboot.bin` and the
+  five modules before starting. An encrypted file, or one copied straight
+  from the Vita, stops the launch with this message; `log.txt` names the
+  file. Decrypt your own copy of the game and copy it in again.
 - **Black screen.** Check `ports/odinsphere/log.txt` for the SDL driver, Mali
   GLES context, and any shader compilation or linking errors. On the
   R36S, SDL needs access to the firmware's display and ARM Mali libraries.

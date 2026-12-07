@@ -60,4 +60,14 @@ int osrt_elf_parse_self_file(const char *path, OsrtElf *out,
                              char *error, size_t error_size);
 void osrt_elf_free(OsrtElf *elf);
 
+/* Quick look at a game file before loading, so the launcher can tell the
+ * player what is wrong in plain words. */
+enum {
+    OSRT_FILE_OK = 0,
+    OSRT_FILE_ENCRYPTED = 1,   /* a Vita SELF whose segments are encrypted */
+    OSRT_FILE_NOT_VITA = 2,    /* not a Vita SELF or ARM ELF at all */
+    OSRT_FILE_UNREADABLE = 3,
+};
+int osrt_elf_check_file(const char *path);
+
 #endif

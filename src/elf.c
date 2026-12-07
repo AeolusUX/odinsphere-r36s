@@ -541,3 +541,41 @@ int osrt_elf_parse_self(const uint8_t *file, size_t file_size, OsrtElf *out,
     }
     return 0;
 }
+
+int osrt_elf_check_file(const char *path)
+{
+    /* The SCE header, program headers and segment table all sit near the
+     * start of the file, before any segment data. */
+    uint8_t head[0x10000];
+    size_t got;
+    FILE *file = path ? fopen(path, "rb") : NULL;
+
+    if (!file)
+        return OSRT_FILE_UNREADABLE;
+    got = fread(head, 1, sizeof(head), file);
+    fclose(file);
+    if (got >= 52 && get32(head) == ELF_MAGIC)
+        return head[4] == 1 && head[5] == 1 && get16(head + 18) == 40 ?
+               OSRT_FILE_OK : OSRT_FILE_NOT_VITA;
+    if (got < 0x60 || get32(head) != SCE_MAGIC)
+        return OSRT_FILE_NOT_VITA;
+    {
+        uint64_t elf_offset = get64(head + 0x40);
+        uint64_t info_offset = get64(head + 0x58);
+        uint16_t count;
+
+        if (!range_ok(elf_offset, 52, got) ||
+            get32(head + elf_offset) != ELF_MAGIC)
+            return OSRT_FILE_NOT_VITA;
+        count = get16(head + elf_offset + 44);
+        if (!range_ok(info_offset, (uint64_t)count * 32, got))
+            return OSRT_FILE_OK; /* let the full parser report it */
+        for (uint16_t i = 0; i < count; i++) {
+            const uint8_t *info = head + info_offset + (uint64_t)i * 32;
+            /* Only segments with data carry an encryption flag. */
+            if (get64(info + 8) && get64(info + 24) == 1)
+                return OSRT_FILE_ENCRYPTED;
+        }
+    }
+    return OSRT_FILE_OK;
+}

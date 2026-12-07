@@ -137,8 +137,10 @@ int osrt_module_set_load(const char *const *paths, size_t count,
     for (size_t i = 0; i < count; i++) {
         if (!paths[i] || osrt_elf_parse_self_file(paths[i], &set->items[i].elf,
                                                  detail, sizeof(detail))) {
-            set_error(error, error_size, "%s",
-                      paths[i] ? detail : "module path is null");
+            if (paths[i])
+                set_error(error, error_size, "%s: %s", paths[i], detail);
+            else
+                set_error(error, error_size, "module path is null");
             osrt_module_set_unload(set);
             return -1;
         }

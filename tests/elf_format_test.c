@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Checks that a plain ELF parses the same as the SELF that wraps it. */
+/* Checks that a plain ELF parses the same as the SELF that wraps it, and
+ * that the pre-load file check tells encrypted and foreign files apart.
+ * Usage: elf_format_test <scratch dir> */
 #include "osrt/elf.h"
 
 #include <stdio.h>
@@ -14,6 +16,19 @@ static void put64(uint8_t *p, uint64_t v) { put32(p, v); put32(p + 4, v >> 32); 
 
 enum { SEG_SIZE = 0x100, ELF_PH = 0x34, ELF_DATA = 0x60, SELF_ELF = 0x80,
        SELF_PH = 0xb4, SELF_INFO = 0xe0, SELF_DATA = 0x100 };
+
+static int check_bytes(const char *dir, const uint8_t *bytes, size_t size)
+{
+    char path[512];
+    FILE *file;
+
+    snprintf(path, sizeof(path), "%s/check.bin", dir);
+    file = fopen(path, "wb");
+    if (!file || fwrite(bytes, 1, size, file) != size)
+        return -1;
+    fclose(file);
+    return osrt_elf_check_file(path);
+}
 
 static void write_elf_header(uint8_t *h, uint32_t ph_offset)
 {
@@ -45,8 +60,9 @@ static void write_segment(uint8_t *seg)
     put32(seg + 0x20 + 72, 0);       /* module_stop: none */
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    const char *dir = argc > 1 ? argv[1] : ".";
     static uint8_t elf[ELF_DATA + SEG_SIZE], self[SELF_DATA + SEG_SIZE];
     OsrtElf a, b;
     char error[128];
@@ -84,6 +100,16 @@ int main(void)
     CHECK(osrt_elf_parse_self(elf, sizeof(elf) - 1, &b, error, sizeof(error)) != 0);
     CHECK(osrt_elf_parse_self((const uint8_t *)"junk", 4, &b, error,
                               sizeof(error)) != 0);
+    CHECK(check_bytes(dir, elf, sizeof(elf)) == OSRT_FILE_OK);
+    CHECK(check_bytes(dir, self, sizeof(self)) == OSRT_FILE_OK);
+    CHECK(check_bytes(dir, (const uint8_t *)"random bytes that are not a program",
+                      36) == OSRT_FILE_NOT_VITA);
+    elf[18] = 3;                     /* x86 ELF */
+    CHECK(check_bytes(dir, elf, sizeof(elf)) == OSRT_FILE_NOT_VITA);
+    put64(self + SELF_INFO + 24, 1); /* encrypted segment */
+    CHECK(check_bytes(dir, self, sizeof(self)) == OSRT_FILE_ENCRYPTED);
+    CHECK(osrt_elf_parse_self(self, sizeof(self), &a, error, sizeof(error)) != 0);
+    CHECK(osrt_elf_check_file("/nonexistent/osrt/eboot.bin") == OSRT_FILE_UNREADABLE);
     puts("elf format test passed");
     return 0;
 }
