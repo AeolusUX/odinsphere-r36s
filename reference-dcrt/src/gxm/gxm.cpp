@@ -730,6 +730,9 @@ struct AsyncJob {
     std::vector<uint8_t> src, rgba;
     uint32_t w = 0, h = 0;
     std::chrono::steady_clock::time_point queued;
+    // settings.txt background_textures=1: only read the ETC2 cache file.
+    bool etc2_only = false;
+    dcgxm::Etc2Blocks etc2;
 };
 struct AsyncTex {
     std::mutex m;
@@ -754,7 +757,10 @@ void async_worker() {
             j = std::move(g_async.todo.front());
             g_async.todo.pop_front();
         }
-        dcgxm::async_decode(j->tex, j->src.data(), j->rgba, j->w, j->h);
+        if (j->etc2_only)
+            dcgxm::etc2_load(j->tex, j->hash, j->etc2); // empty blocks on failure
+        else
+            dcgxm::async_decode(j->tex, j->src.data(), j->rgba, j->w, j->h);
         j->src.clear();
         j->src.shrink_to_fit();
         std::lock_guard<std::mutex> l(g_async.m);
@@ -1061,7 +1067,16 @@ void bind_texture(GLuint unit, const SceGxmTexture &t, const Surface *current_ta
         static const uint32_t async_min = std::getenv("DCRT_ASYNC_TEX_MIN")
             ? static_cast<uint32_t>(std::strtoul(std::getenv("DCRT_ASYNC_TEX_MIN"), nullptr, 10)) : 1024u;
         uint32_t src_bytes = 0;
-        if (changed && g_async_tex && dcgxm::async_candidate(t, src_bytes, async_min) && src_bytes <= e.size) {
+        const bool to_worker = changed && g_async_tex && dcgxm::async_candidate(t, src_bytes, async_min) &&
+            src_bytes <= e.size;
+        // settings.txt background_textures=1 (DCRT_ASYNC_ETC2_ALL=1): every
+        // texture with an ETC2 cache file is read on the worker too, not only
+        // the big ones. The 5-9 small reads when a scene starts (~80 ms)
+        // then leave this thread, but such a texture shows a frame or two late.
+        static const bool async_etc2_all = env_flag("DCRT_ASYNC_ETC2_ALL");
+        const bool etc2_only = !to_worker && changed && g_async_tex && async_etc2_all &&
+            target == GL_TEXTURE_2D && dcgxm::etc2_cached(t, h) == 1;
+        if (to_worker || etc2_only) {
             ProfTimer pt(PROF_TEX_UPLOAD);
             e.hash = h;
             if (upload) {
@@ -1077,7 +1092,9 @@ void bind_texture(GLuint unit, const SceGxmTexture &t, const Surface *current_ta
             j->key = key;
             j->tex = t;
             j->hash = h;
-            j->src.assign(gptr<const uint8_t>(address), gptr<const uint8_t>(address) + src_bytes);
+            j->etc2_only = etc2_only;
+            if (!etc2_only)
+                j->src.assign(gptr<const uint8_t>(address), gptr<const uint8_t>(address) + src_bytes);
             j->queued = std::chrono::steady_clock::now();
             e.async_pending = true;
             std::lock_guard<std::mutex> l(g_async.m);
@@ -1153,8 +1170,25 @@ void async_collect() {
             continue;
         }
         glBindTexture(GL_TEXTURE_2D, e.texture);
-        dcgxm::async_upload(j->rgba.data(), j->w, j->h);
-        e.cached_etc2 = false;
+        if (j->etc2_only) {
+            const auto t0 = std::chrono::steady_clock::now();
+            const bool ok = !j->etc2.blocks.empty() && dcgxm::etc2_upload(j->etc2);
+            g_fev.etc2_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            if (!ok) {
+                // Bad or missing file: upload it the usual way on its next use.
+                dcgxm::etc2_forget(j->tex, j->hash);
+                e.hash = 0;
+                e.checked_frame = ~0u;
+                g_async.discarded++;
+                continue;
+            }
+            j->w = j->etc2.width;
+            j->h = j->etc2.height;
+            e.cached_etc2 = true;
+        } else {
+            dcgxm::async_upload(j->rgba.data(), j->w, j->h);
+            e.cached_etc2 = false;
+        }
         g_async.finished++;
         g_fev.tex_async_landed++;
         g_async.wait_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - j->queued).count();
