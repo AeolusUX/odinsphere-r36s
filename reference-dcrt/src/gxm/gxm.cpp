@@ -23,6 +23,7 @@
 
 // In hle_audio.c; weak so the desktop renderer test links without it.
 extern "C" __attribute__((weak)) void dcrt_audio_summary(char *out, size_t size);
+extern "C" __attribute__((weak)) void dcrt_delay_stats(uint32_t *zero, uint32_t *short_us, uint32_t *long_us);
 
 #include <algorithm>
 #include <array>
@@ -265,6 +266,12 @@ enum { PROF_DRAW, PROF_TEX_HASH, PROF_TEX_UPLOAD, PROF_SHADER, PROF_END_SCENE, P
     PROF_PROGRAM, PROF_UNIFORMS, PROF_STATE, PROF_ATTRIBS, PROF_BATCH,
     PROF_F_PACK, PROF_F_UPLOAD, PROF_F_SETUP, PROF_F_DRAW, PROF_U_PACK, PROF_U_DRAW, PROF_KEY, PROF_COUNT };
 uint64_t g_prof[PROF_COUNT];
+// What happened in the current frame, for the perf recorder's hitch lines.
+struct FrameEvents {
+    uint32_t tex_uploads, tex_etc2, tex_async_queued, tex_async_landed;
+    uint32_t glsl_translated, programs_loaded, programs_linked, surface_views;
+};
+FrameEvents g_fev;
 struct ProfTimer {
     int slot;
     std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
@@ -735,6 +742,9 @@ struct AsyncTex {
 AsyncTex g_async;
 
 void async_worker() {
+    // Below the game and draw threads: the frame never waits on this (the
+    // decode's own helper threads inherit the lower priority).
+    dcgxm::lower_thread_priority();
     for (;;) {
         std::unique_ptr<AsyncJob> j;
         {
@@ -960,6 +970,7 @@ void bind_texture(GLuint unit, const SceGxmTexture &t, const Surface *current_ta
                 if (!v.tex) {
                     glGenTextures(1, &v.tex);
                     g_surface_views++;
+                    g_fev.surface_views++;
                 }
                 glBindTexture(GL_TEXTURE_2D, v.tex);
                 std::vector<uint8_t> zero(static_cast<size_t>(vw) * vh * 4, 0);
@@ -1076,6 +1087,7 @@ void bind_texture(GLuint unit, const SceGxmTexture &t, const Surface *current_ta
             }
             g_async.todo.push_back(std::move(j));
             g_async.pending++;
+            g_fev.tex_async_queued++;
             g_async.cv.notify_one();
         } else if (changed) {
             ProfTimer pt(PROF_TEX_UPLOAD);
@@ -1083,6 +1095,10 @@ void bind_texture(GLuint unit, const SceGxmTexture &t, const Surface *current_ta
             while (glGetError() != GL_NO_ERROR) {}
             const auto t0 = std::chrono::steady_clock::now();
             e.ok = dcgxm::upload_texture(t, h, e.cached_etc2);
+            if (e.cached_etc2)
+                g_fev.tex_etc2++;
+            else
+                g_fev.tex_uploads++;
             // Uploads slow enough to show as a hitch (DCRT_TRACE_GXM=1).
             const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             static int slow_logged;
@@ -1135,6 +1151,7 @@ void async_collect() {
         dcgxm::async_upload(j->rgba.data(), j->w, j->h);
         e.cached_etc2 = false;
         g_async.finished++;
+        g_fev.tex_async_landed++;
         g_async.wait_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - j->queued).count();
         if (g_trace)
             GXM_LOG("background texture %ux%u (to %ux%u) ready after %.0f ms (frame %u)\n", gxm::get_width(j->tex),
@@ -1328,6 +1345,7 @@ std::string translate(const SceGxmProgram *program, const DcShaderHints &hints, 
         }
     }
     ProfTimer pt(PROF_SHADER);
+    g_fev.glsl_translated++;
     char *glsl = dc_gxp_to_glsl(program, name, &hints);
     if (!glsl) {
         GXM_LOG("%s could not be translated\n", name);
@@ -1601,6 +1619,7 @@ GLuint link_program(GLuint vs, GLuint fs) {
             glGetProgramiv(p, GL_LINK_STATUS, &ok);
             if (ok) {
                 c.loaded++;
+                g_fev.programs_loaded++;
                 g_programs.emplace(key, p);
                 return p;
             }
@@ -1619,6 +1638,7 @@ GLuint link_program(GLuint vs, GLuint fs) {
     glAttachShader(p, rv);
     glAttachShader(p, rf);
     glLinkProgram(p);
+    g_fev.programs_linked++;
     glGetProgramiv(p, GL_LINK_STATUS, &ok);
     if (!ok) {
         char log[2048];
@@ -3765,6 +3785,23 @@ uint64_t frames;
 double sum_ms, max_ms;
 uint32_t hist[256]; // frame time, 1 ms buckets
 uint32_t over50, over100;
+// Hitches: frames at least DCRT_HITCH_MS (default 50) and twice the recent
+// average. Each gets a "[dcrt] hitch" line with its time split and what
+// happened in it (at most 20 lines a minute; all are counted). The cause is
+// the biggest part: textures, shaders, other draw prep, present/GPU wait or
+// the game itself (CPU time outside the renderer, file loads, waits).
+enum { CAUSE_TEX, CAUSE_SHADER, CAUSE_PREP, CAUSE_GPU, CAUSE_GAME, CAUSE_COUNT };
+const char *const cause_name[CAUSE_COUNT] = { "textures", "shaders", "draw prep", "present/GPU wait", "game" };
+const double hitch_min_ms = [] {
+    const char *e = std::getenv("DCRT_HITCH_MS");
+    return e && *e ? std::atof(e) : 50.0;
+}();
+double ema_ms;
+uint64_t last_tex, last_shader;
+uint32_t hitches, hitch_cause[CAUSE_COUNT], m_hitches, m_hitch_lines;
+double hitch_ms_total;
+// delay calls this run (see dcrt_delay_stats)
+uint64_t delay_zero, delay_short, delay_long;
 uint32_t win_frames;
 std::vector<uint16_t> win_fps10; // fps x10 of each full 1 s window
 uint64_t prep_ns, present_ns, last_prep, last_present;
@@ -3839,17 +3876,23 @@ void sample_ram() {
         avail_min_kb = avail_kb;
 }
 
-// After each frame's display entry. prep/present: the running totals of the
-// draw-prep and present profile slots (reset by the TRACE_GXM report).
-void frame(uint64_t prep, uint64_t present) {
+// After each frame's display entry. prep/present/tex/shader: the running
+// totals of those profile slots (reset by the TRACE_GXM report).
+void frame(uint64_t prep, uint64_t present, uint64_t tex, uint64_t shader) {
     if (!on)
         return;
     std::lock_guard<std::mutex> lk(mu);
     const auto now = clk::now();
     const uint64_t dp = prep >= last_prep ? prep - last_prep : prep;
     const uint64_t dq = present >= last_present ? present - last_present : present;
+    const uint64_t dt = tex >= last_tex ? tex - last_tex : tex;
+    const uint64_t ds = shader >= last_shader ? shader - last_shader : shader;
     last_prep = prep;
     last_present = present;
+    last_tex = tex;
+    last_shader = shader;
+    const FrameEvents ev = g_fev;
+    g_fev = FrameEvents{};
     if (!started) {
         started = true;
         t0 = last = win_t0 = min_t0 = now;
@@ -3864,6 +3907,32 @@ void frame(uint64_t prep, uint64_t present) {
     hist[std::min<int>(255, static_cast<int>(ms))]++;
     over50 += ms > 50;
     over100 += ms > 100;
+    if (ema_ms > 0 && ms >= hitch_min_ms && ms >= 2 * ema_ms) {
+        const double tex_ms = dt * 1e-6, sh_ms = ds * 1e-6, prep_ms = dp * 1e-6, gpu_ms = dq * 1e-6;
+        const double part[CAUSE_COUNT] = { tex_ms, sh_ms, std::max(0.0, prep_ms - tex_ms - sh_ms), gpu_ms,
+            std::max(0.0, ms - std::max(prep_ms, tex_ms + sh_ms) - gpu_ms) };
+        int cause = 0;
+        for (int i = 1; i < CAUSE_COUNT; i++)
+            if (part[i] > part[cause])
+                cause = i;
+        hitches++;
+        m_hitches++;
+        hitch_cause[cause]++;
+        hitch_ms_total += ms;
+        if (m_hitch_lines < 20) {
+            m_hitch_lines++;
+            std::fprintf(stderr,
+                "[dcrt] hitch %.0f ms (usual %.0f) at frame %u, mostly %s: textures %.1f ms (%u uploaded,"
+                " %u from ETC2 cache, %u sent to background, %u landed), shaders %.1f ms (%u translated,"
+                " %u loaded, %u linked), other draw prep %.1f, present/GPU wait %.1f, game %.1f ms;"
+                " %u surface views made\n",
+                ms, ema_ms, g_frame, cause_name[cause], tex_ms, ev.tex_uploads, ev.tex_etc2, ev.tex_async_queued,
+                ev.tex_async_landed, sh_ms, ev.glsl_translated, ev.programs_loaded, ev.programs_linked,
+                part[CAUSE_PREP], gpu_ms, part[CAUSE_GAME], ev.surface_views);
+        }
+    }
+    // Recent average, slow enough that one hitch barely moves it.
+    ema_ms = ema_ms > 0 ? ema_ms + (std::min(ms, 4 * ema_ms) - ema_ms) * 0.05 : ms;
     prep_ns += dp;
     present_ns += dq;
     m_frames++;
@@ -3890,6 +3959,20 @@ void frame(uint64_t prep, uint64_t present) {
             " %zu textures (%.0f MB), %u evicted, %zu surfaces\n",
             ++m_idx, 1000.0 / avg, m_minwin, m_max, std::max(0.0, avg - prep_ms - pres_ms), prep_ms, pres_ms,
             rss_kb / 1024, avail_kb / 1024, g_textures.size(), tex_mb(), g_tex_evicted, g_surfaces.size());
+        {
+            const double secs = std::max(1e-3, std::chrono::duration<double>(now - min_t0).count());
+            uint32_t z = 0, sh = 0, lg = 0;
+            if (dcrt_delay_stats)
+                dcrt_delay_stats(&z, &sh, &lg);
+            delay_zero += z;
+            delay_short += sh;
+            delay_long += lg;
+            std::fprintf(stderr,
+                "[dcrt] perf waits %u: %u hitches (%u logged); sceKernelDelayThread a second: %.0f of 0 us,"
+                " %.0f under 1 ms, %.0f of 1 ms or more\n",
+                m_idx, m_hitches, m_hitch_lines, z / secs, sh / secs, lg / secs);
+            m_hitches = m_hitch_lines = 0;
+        }
         // Where the memory goes, to find growth that isn't textures:
         // anonymous (heap, game memory) vs file/shared mappings (GPU driver),
         // the C heap, and the renderer's own pools and caches.
@@ -3962,6 +4045,17 @@ void summary(const char *why) {
             avg, pct(0.99), max_ms, over50, over100);
         add("[dcrt] perf per frame: game %.1f + draw prep %.1f + present/GPU wait %.1f ms\n",
             std::max(0.0, avg - prep_ns * f - present_ns * f), prep_ns * f, present_ns * f);
+        add("[dcrt] perf hitches: %u (avg %.0f ms): textures %u, shaders %u, draw prep %u, present/GPU wait %u,"
+            " game %u\n", hitches, hitches ? hitch_ms_total / hitches : 0.0, hitch_cause[CAUSE_TEX],
+            hitch_cause[CAUSE_SHADER], hitch_cause[CAUSE_PREP], hitch_cause[CAUSE_GPU], hitch_cause[CAUSE_GAME]);
+        {
+            uint32_t z = 0, sh = 0, lg = 0;
+            if (dcrt_delay_stats && lk.owns_lock())
+                dcrt_delay_stats(&z, &sh, &lg);
+            const double d = std::max(secs, 1e-3);
+            add("[dcrt] perf sceKernelDelayThread a second: %.0f of 0 us, %.0f under 1 ms, %.0f of 1 ms or more\n",
+                (delay_zero + z) / d, (delay_short + sh) / d, (delay_long + lg) / d);
+        }
     }
     add("[dcrt] perf RAM: peak RSS %ld MB, lowest available %ld MB, total %ld MB\n", hwm_kb / 1024,
         avail_min_kb / 1024, total_kb / 1024);
@@ -4008,7 +4102,8 @@ static int hle_sceGxmDisplayQueueAddEntry(void *old_buffer, void *new_buffer, co
     g_uniform_ring.frame_done(g_frame);
     texture_evict();
     g_frame++;
-    perf::frame(g_prof[PROF_DRAW] + g_prof[PROF_END_SCENE], g_prof[PROF_PRESENT]);
+    perf::frame(g_prof[PROF_DRAW] + g_prof[PROF_END_SCENE], g_prof[PROF_PRESENT],
+        g_prof[PROF_TEX_UPLOAD] + g_prof[PROF_TEX_HASH], g_prof[PROF_SHADER]);
     if (g_trace && (g_frame <= 3 || g_frame % 60 == 0)) {
         static auto last = std::chrono::steady_clock::now();
         auto now = std::chrono::steady_clock::now();

@@ -22,6 +22,11 @@ uint32_t texture_source_size(const SceGxmTexture &texture);
 // format cannot be shown (the texture is then left as is).
 bool upload_texture(const SceGxmTexture &texture, uint64_t source_hash, bool &cached_etc2);
 
+// Lowers the calling thread's CPU priority (nice DCRT_BG_NICE, default 10;
+// 0 leaves it). For background work the frame does not wait on, so the game
+// and draw threads win on 4 slow cores. Threads it starts inherit it.
+void lower_thread_priority();
+
 // Background decoding of big BC1-3 textures (see gxm.cpp): whether one
 // qualifies (and the bytes of guest memory it reads), the decode itself (any
 // thread, from a copy of those bytes) and the upload into the bound 2D
