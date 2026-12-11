@@ -23,23 +23,72 @@ int osrt_cache_notice(void);
 /* settings.txt in the current (port) folder, adapted from dcrt's main.c
  * (GPL-3.0-or-later): each line key=value, # starts a comment. The keys map
  * to the DCRT_* variables of the dcrt renderer and audio, which win when
- * already set. A missing file is created with the defaults. */
+ * already set. A missing file is made with the notes below and the
+ * defaults; an older file gets the notes on top, its key=value lines kept. */
+static const char settings_help[] =
+    "# Odin Sphere settings: one key=value per line. Lines starting with # are notes.\n"
+    "#\n"
+    "# performance=1          lower render resolution, faster (default)\n"
+    "# performance=0          sharper picture, slower\n"
+    "# background_textures=0  only big textures load in the background (default)\n"
+    "# background_textures=1  every texture in the texture cache loads in the background:\n"
+    "#                        fewer stutters when a new scene or area appears, but a\n"
+    "#                        sprite can show up a frame or two late\n"
+    "# audio_buffer=2048      bigger sound buffer if the sound crackles (or 4096)\n"
+    "#\n"
+    "# For bug reports: egl_check=1, trace_input=1, audio_dump=1 (see README.md)\n";
+
+static void write_settings_help(FILE *in)
+{
+    FILE *out = fopen("settings.txt.tmp", "w");
+    if (!out)
+        return;
+    fputs(settings_help, out);
+    int kept = 0;
+    char line[256];
+    while (in && fgets(line, sizeof line, in)) {
+        if (line[0] == '#' || !strchr(line, '='))
+            continue;
+        fputs(line, out);
+        if (!strchr(line, '\n'))
+            fputc('\n', out);
+        kept++;
+    }
+    if (!kept)
+        fputs("performance=1\n", out);
+    if (fclose(out) == 0)
+        rename("settings.txt.tmp", "settings.txt");
+}
+
 static void load_settings(void)
 {
     FILE *f = fopen("settings.txt", "r");
     if (!f) {
-        f = fopen("settings.txt", "w");
-        if (f) {
-            fputs("# performance=1: lower render resolution, faster (default)\n"
-                  "# performance=0: sharper, slower\n"
-                  "performance=1\n", f);
+        write_settings_help(NULL);
+        f = fopen("settings.txt", "r");
+        if (!f)
+            return;
+    }
+    {
+        /* Put the current notes back on top of an older file. */
+        char line[256];
+        int has_help = 0;
+        while (fgets(line, sizeof line, f))
+            if (strstr(line, "background_textures=1  every texture"))
+                has_help = 1;
+        rewind(f);
+        if (!has_help) {
+            write_settings_help(f);
             fclose(f);
+            f = fopen("settings.txt", "r");
+            if (!f)
+                return;
         }
-        return;
     }
     static const struct { const char *key, *env; } map[] = {
         {"performance", "DCRT_PERFORMANCE"}, {"egl_check", "DCRT_EGL_CHECK"},
         {"trace_input", "DCRT_TRACE_INPUT"}, {"audio_buffer", "DCRT_AUDIO_SAMPLES"},
+        {"background_textures", "DCRT_ASYNC_ETC2_ALL"},
     };
     char line[256];
     while (fgets(line, sizeof line, f)) {

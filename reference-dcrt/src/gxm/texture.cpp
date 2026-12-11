@@ -9,6 +9,7 @@
 #include "etc2_cache.h"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <condition_variable>
@@ -505,7 +506,8 @@ private:
     size_t staged = 0, pending = 0;
 };
 
-static bool upload_cached_etc2(const std::string &path, uint64_t key, uint32_t width, uint32_t height) {
+static bool read_cached_etc2(const std::string &path, uint64_t key, uint32_t width, uint32_t height,
+    uint32_t &format, std::vector<uint8_t> &blocks) {
     const auto close_file = [](FILE *file) { std::fclose(file); };
     std::unique_ptr<FILE, decltype(close_file)> file(std::fopen(path.c_str(), "rb"), close_file);
     if (!file)
@@ -521,19 +523,135 @@ static bool upload_cached_etc2(const std::string &path, uint64_t key, uint32_t w
     const size_t bytes = num_blocks * (header.format == GL_COMPRESSED_RGBA8_ETC2_EAC ? 16 : 8);
     if (header.payload_size != bytes)
         return false;
-    std::vector<uint8_t> blocks(bytes);
+    blocks.resize(bytes);
     if (std::fread(blocks.data(), 1, bytes, file.get()) != bytes || std::fgetc(file.get()) != EOF)
         return false;
     if (etc2_checksum(blocks.data(), blocks.size()) != header.payload_hash)
         return false;
+    format = header.format;
+    return true;
+}
 
+static bool upload_cached_etc2(const std::string &path, uint64_t key, uint32_t width, uint32_t height) {
+    uint32_t format = 0;
+    std::vector<uint8_t> blocks;
+    if (!read_cached_etc2(path, key, width, height, format, blocks))
+        return false;
     const auto gl_start = std::chrono::steady_clock::now();
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-    glCompressedTexImage2D(GL_TEXTURE_2D, 0, header.format, width, height, 0,
-        static_cast<GLsizei>(bytes), blocks.data());
+    glCompressedTexImage2D(GL_TEXTURE_2D, 0, format, width, height, 0,
+        static_cast<GLsizei>(blocks.size()), blocks.data());
     const bool ok = glGetError() == GL_NO_ERROR;
     g_upload_gl_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - gl_start).count();
     return ok;
+}
+
+// The cache file name upload_texture looks for, when the texture can have
+// one (the same conditions as there: single-level swizzled BC1-3 2D, not
+// halved, not sampled as S3TC).
+static bool etc2_cache_name(const SceGxmTexture &t, uint64_t source_hash, std::string &name, uint64_t &key,
+    uint32_t &width, uint32_t &height) {
+    const SceGxmTextureBaseFormat base = gxm::get_base_format(gxm::get_format(t));
+    const int bc_fmt = base == SCE_GXM_TEXTURE_BASE_FORMAT_UBC1 ? 1 : base == SCE_GXM_TEXTURE_BASE_FORMAT_UBC2 ? 2
+        : base == SCE_GXM_TEXTURE_BASE_FORMAT_UBC3 ? 3 : 0;
+    if (!bc_fmt || g_s3tc || t.texture_type() != SCE_GXM_TEXTURE_SWIZZLED || t.gamma_mode ||
+        texture_target(t) != GL_TEXTURE_2D)
+        return false;
+    width = gxm::get_width(t);
+    height = gxm::get_height(t);
+    if (width % 4 || height % 4 || width < 8 || height < 8 || size_t(width) * height > etc2_max_pixels ||
+        get_upload_mip(t.true_mip_count(), width, height) != 1)
+        return false;
+    const uint32_t half_from = half_threshold();
+    if (half_from && std::max(width, height) >= half_from && width % 8 == 0 && height % 8 == 0)
+        return false;
+    key = source_hash ^ (static_cast<uint64_t>(bc_fmt) << 60);
+    char buf[96];
+    std::snprintf(buf, sizeof buf, "%016llx_%ux%u_%ux%u_1_%08x.etc2", static_cast<unsigned long long>(key), width,
+        height, width, height, bc_fmt != 1 ? 1u : 0u);
+    name = buf;
+    return true;
+}
+
+bool etc2_load(const SceGxmTexture &t, uint64_t source_hash, Etc2Blocks &out) {
+    static const char *const dir = std::getenv("DCRT_ETC2_CACHE");
+    std::string name;
+    uint64_t key = 0;
+    uint32_t w = 0, h = 0;
+    if (!dir || !*dir || !etc2_cache_name(t, source_hash, name, key, w, h))
+        return false;
+    if (!read_cached_etc2(std::string(dir) + "/" + name, key, w, h, out.format, out.blocks)) {
+        out.blocks.clear();
+        return false;
+    }
+    out.width = w;
+    out.height = h;
+    return true;
+}
+
+bool etc2_upload(const Etc2Blocks &in) {
+    while (glGetError() != GL_NO_ERROR) {}
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glCompressedTexImage2D(GL_TEXTURE_2D, 0, in.format, in.width, in.height, 0,
+        static_cast<GLsizei>(in.blocks.size()), in.blocks.data());
+    if (glGetError() != GL_NO_ERROR)
+        return false;
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+    return true;
+}
+
+namespace {
+struct Etc2Index {
+    std::mutex m;
+    std::unordered_set<std::string> names;
+    std::atomic<bool> ready{false};
+    explicit Etc2Index(const char *dir) {
+        std::thread([this, d = std::string(dir)] {
+            lower_thread_priority();
+            std::unordered_set<std::string> found;
+            std::error_code ec;
+            for (std::filesystem::directory_iterator it(d, ec), end; !ec && it != end; it.increment(ec))
+                found.insert(it->path().filename().string());
+            {
+                std::lock_guard l(m);
+                names.swap(found);
+            }
+            ready = true;
+        }).detach();
+    }
+};
+Etc2Index *etc2_index() {
+    static const char *const dir = std::getenv("DCRT_ETC2_CACHE");
+    if (!dir || !*dir)
+        return nullptr;
+    static auto *index = new Etc2Index(dir); // lives until exit
+    return index;
+}
+} // namespace
+
+int etc2_cached(const SceGxmTexture &t, uint64_t source_hash) {
+    std::string name;
+    uint64_t key = 0;
+    uint32_t w = 0, h = 0;
+    Etc2Index *index = etc2_index();
+    if (!index || !etc2_cache_name(t, source_hash, name, key, w, h))
+        return 0;
+    if (!index->ready)
+        return -1;
+    std::lock_guard l(index->m);
+    return index->names.count(name) ? 1 : 0;
+}
+
+void etc2_forget(const SceGxmTexture &t, uint64_t source_hash) {
+    std::string name;
+    uint64_t key = 0;
+    uint32_t w = 0, h = 0;
+    Etc2Index *index = etc2_index();
+    if (!index || !index->ready || !etc2_cache_name(t, source_hash, name, key, w, h))
+        return;
+    std::lock_guard l(index->m);
+    index->names.erase(name);
 }
 
 bool upload_texture(const SceGxmTexture &gxm_texture, uint64_t source_hash, bool &cached_etc2) {

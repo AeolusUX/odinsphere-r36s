@@ -46,11 +46,12 @@ There is no touch screen, so touch controls are not available.
 
 ## Settings
 
-`settings.txt` in the port folder is made on the first launch.
+`settings.txt` in the port folder is made on the first launch. It starts with a comment that lists every setting.
 
 - `performance=1` (default): renders at 0.55 of the Vita's resolution, for speed.
 - `performance=0`: renders at the size the screen shows (never below 0.55), sharper and slower.
 - `audio_buffer=2048` (or 4096): a bigger sound buffer, if the sound crackles.
+- `background_textures=1`: every texture in the texture cache loads in the background, not only the big ones. Fewer short stutters when a new scene starts, but a sprite can show up a moment late. The default is 0.
 
 For bug reports: `egl_check=1` tests the GPU libraries before the window
 opens, `trace_input=1` logs every button press, and `audio_dump=1` records
