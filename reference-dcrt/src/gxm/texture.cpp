@@ -24,6 +24,10 @@
 #include <unordered_set>
 #include <vector>
 
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
 #include <gxm/functions.h>
 #include <renderer/functions.h>
 #include <util/align.h>
@@ -438,6 +442,19 @@ void async_upload(const uint8_t *rgba, uint32_t w, uint32_t h) {
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
 }
 
+void lower_thread_priority() {
+    static const int nice_value = [] {
+        const char *e = std::getenv("DCRT_BG_NICE");
+        return e && *e ? std::atoi(e) : 10;
+    }();
+    if (nice_value <= 0)
+        return;
+    // Per thread on Linux: PRIO_PROCESS with a thread id sets that thread only.
+    const pid_t tid = static_cast<pid_t>(syscall(SYS_gettid));
+    if (setpriority(PRIO_PROCESS, static_cast<id_t>(tid), nice_value) != 0)
+        std::fprintf(stderr, "[gxm] could not lower a background thread's priority\n");
+}
+
 // The slot format comes from dcrt's etc2-fix-v2 branch. The handheld only
 // reads finished entries. Entries use a separate key for each BC format.
 // Adapted from dcrt's first-exit ETC2 capture. The game can exit immediately,
@@ -464,6 +481,7 @@ private:
     };
 
     void run() {
+        lower_thread_priority();
         for (;;) {
             Job job;
             {
