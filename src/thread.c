@@ -244,8 +244,26 @@ static int delete_thread(int id)
     return status;
 }
 
+/* Delay calls, counted for the perf recorder (dcrt_delay_stats in the
+ * renderer's perf lines): a game frame limiter that spins on
+ * sceKernelDelayThread(0) keeps a whole core busy. */
+static uint32_t delay_zero, delay_short, delay_long;
+
+void dcrt_delay_stats(uint32_t *zero, uint32_t *short_us, uint32_t *long_us)
+{
+    *zero = __atomic_exchange_n(&delay_zero, 0, __ATOMIC_RELAXED);
+    *short_us = __atomic_exchange_n(&delay_short, 0, __ATOMIC_RELAXED);
+    *long_us = __atomic_exchange_n(&delay_long, 0, __ATOMIC_RELAXED);
+}
+
 static int delay_thread(uint32_t delay)
 {
+    if (!delay)
+        __atomic_fetch_add(&delay_zero, 1, __ATOMIC_RELAXED);
+    else if (delay < 1000)
+        __atomic_fetch_add(&delay_short, 1, __ATOMIC_RELAXED);
+    else
+        __atomic_fetch_add(&delay_long, 1, __ATOMIC_RELAXED);
     struct timespec remaining = {delay / 1000000u, (long)(delay % 1000000u) * 1000L};
     while (nanosleep(&remaining, &remaining)) {
         if (errno != EINTR)
