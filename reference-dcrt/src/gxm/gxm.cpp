@@ -270,6 +270,7 @@ uint64_t g_prof[PROF_COUNT];
 struct FrameEvents {
     uint32_t tex_uploads, tex_etc2, tex_async_queued, tex_async_landed;
     uint32_t glsl_translated, programs_loaded, programs_linked, surface_views;
+    double decode_ms, gl_ms, etc2_ms; // texture uploads on the GL thread: CPU decode, glTex*Image, ETC2 cache
 };
 FrameEvents g_fev;
 struct ProfTimer {
@@ -1095,10 +1096,14 @@ void bind_texture(GLuint unit, const SceGxmTexture &t, const Surface *current_ta
             while (glGetError() != GL_NO_ERROR) {}
             const auto t0 = std::chrono::steady_clock::now();
             e.ok = dcgxm::upload_texture(t, h, e.cached_etc2);
-            if (e.cached_etc2)
+            if (e.cached_etc2) {
                 g_fev.tex_etc2++;
-            else
+                g_fev.etc2_ms += dcgxm::g_upload_cpu_ms + dcgxm::g_upload_gl_ms;
+            } else {
                 g_fev.tex_uploads++;
+                g_fev.decode_ms += dcgxm::g_upload_cpu_ms;
+                g_fev.gl_ms += dcgxm::g_upload_gl_ms;
+            }
             // Uploads slow enough to show as a hitch (DCRT_TRACE_GXM=1).
             const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             static int slow_logged;
@@ -3797,7 +3802,7 @@ const double hitch_min_ms = [] {
     return e && *e ? std::atof(e) : 50.0;
 }();
 double ema_ms;
-uint64_t last_tex, last_shader;
+uint64_t last_tex, last_shader, last_hash;
 uint32_t hitches, hitch_cause[CAUSE_COUNT], m_hitches, m_hitch_lines;
 double hitch_ms_total;
 // delay calls this run (see dcrt_delay_stats)
@@ -3891,6 +3896,9 @@ void frame(uint64_t prep, uint64_t present, uint64_t tex, uint64_t shader) {
     last_present = present;
     last_tex = tex;
     last_shader = shader;
+    const uint64_t hash_now = g_prof[PROF_TEX_HASH];
+    const double hash_ms = (hash_now >= last_hash ? hash_now - last_hash : hash_now) * 1e-6;
+    last_hash = hash_now;
     const FrameEvents ev = g_fev;
     g_fev = FrameEvents{};
     if (!started) {
@@ -3922,11 +3930,12 @@ void frame(uint64_t prep, uint64_t present, uint64_t tex, uint64_t shader) {
         if (m_hitch_lines < 20) {
             m_hitch_lines++;
             std::fprintf(stderr,
-                "[dcrt] hitch %.0f ms (usual %.0f) at frame %u, mostly %s: textures %.1f ms (%u uploaded,"
-                " %u from ETC2 cache, %u sent to background, %u landed), shaders %.1f ms (%u translated,"
+                "[dcrt] hitch %.0f ms (usual %.0f) at frame %u, mostly %s: textures %.1f ms (hashing %.1f, decode %.1f,"
+                " GL upload %.1f ms; %u uploaded,"
+                " %u from ETC2 cache in %.1f ms, %u sent to background, %u landed), shaders %.1f ms (%u translated,"
                 " %u loaded, %u linked), other draw prep %.1f, present/GPU wait %.1f, game %.1f ms;"
                 " %u surface views made\n",
-                ms, ema_ms, g_frame, cause_name[cause], tex_ms, ev.tex_uploads, ev.tex_etc2, ev.tex_async_queued,
+                ms, ema_ms, g_frame, cause_name[cause], tex_ms, hash_ms, ev.decode_ms, ev.gl_ms, ev.tex_uploads, ev.tex_etc2, ev.etc2_ms, ev.tex_async_queued,
                 ev.tex_async_landed, sh_ms, ev.glsl_translated, ev.programs_loaded, ev.programs_linked,
                 part[CAUSE_PREP], gpu_ms, part[CAUSE_GAME], ev.surface_views);
         }
