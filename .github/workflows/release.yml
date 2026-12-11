@@ -43,7 +43,7 @@ jobs:
         run: |
           sudo dpkg --add-architecture armhf
           sudo sed -i 's/^Types: deb$/Types: deb\nArchitectures: amd64/' /etc/apt/sources.list.d/ubuntu.sources
-          printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: noble noble-updates\nComponents: main universe\nArchitectures: armhf\n' | sudo tee /etc/apt/sources.list.d/ports-armhf.sources
+          printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: noble noble-updates noble-security\nComponents: main universe\nArchitectures: armhf\n' | sudo tee /etc/apt/sources.list.d/ports-armhf.sources
           sudo apt-get update
           sudo apt-get install -y libsdl2-dev:armhf libgles-dev:armhf qemu-user binutils zip
           python3 -m venv "$RUNNER_TEMP/zig" && "$RUNNER_TEMP/zig/bin/pip" install -q ziglang==0.14.1
